@@ -9,6 +9,7 @@ import {
     getEfektivnaPravilaZaKorisnika,
 } from '../utils/notificationHelpers';
 import { DOZVOLA_KREDITNI_LIMIT } from '../utils/kupacKreditHelpers';
+import BackupRecoveryTab from '../components/BackupRecoveryTab';
 import { toast } from 'sonner';
 
 function SettingsSearchable({ label, value, onChange, list = [], placeholder="..." }) {
@@ -2218,8 +2219,22 @@ export default function SettingsModule({ user, onExit, lockedTab }) {
         }
     }, [user]);
 
-    const tabs = ['sumarije', 'prevoznici', 'masine', 'katalog', 'kupci', 'radnici', 'blagajna', 'brending'];
-    const labels = { sumarije: '🌲 Šumarije', prevoznici: '🚚 Prevoznici', masine: '⚙️ Mašine', katalog: '📦 Katalog', kupci: '🤝 Kupci', radnici: '👷 Radnici', blagajna: '🗂️ Kase / Kat.', brending: '🎨 Brending / Print' };
+    const isSuperadmin = currentUser?.uloga === 'superadmin';
+    const tabs = [
+        'sumarije', 'prevoznici', 'masine', 'katalog', 'kupci', 'radnici', 'blagajna', 'brending',
+        ...(isSuperadmin ? ['backup'] : []),
+    ];
+    const labels = {
+        sumarije: '🌲 Šumarije',
+        prevoznici: '🚚 Prevoznici',
+        masine: '⚙️ Mašine',
+        katalog: '📦 Katalog',
+        kupci: '🤝 Kupci',
+        radnici: '👷 Radnici',
+        blagajna: '🗂️ Kase / Kat.',
+        brending: '🎨 Brending / Print',
+        backup: '🛡️ Backup & Oporavak',
+    };
 
     return (
         <div className="p-4 max-w-7xl mx-auto space-y-6">
@@ -2253,6 +2268,7 @@ export default function SettingsModule({ user, onExit, lockedTab }) {
             {tab === 'radnici' && <TabRadnici prikaziDialog={prikaziDialog} zatvoriDialog={zatvoriDialog} currentUser={currentUser} />}
             {tab === 'blagajna' && <TabKategorijeBlagajne prikaziDialog={prikaziDialog} zatvoriDialog={zatvoriDialog} />}
             {tab === 'brending' && <TabBrending prikaziDialog={prikaziDialog} zatvoriDialog={zatvoriDialog} />}
+            {tab === 'backup' && isSuperadmin && <BackupRecoveryTab prikaziDialog={prikaziDialog} zatvoriDialog={zatvoriDialog} currentUser={currentUser} />}
         </div>
     );
 }

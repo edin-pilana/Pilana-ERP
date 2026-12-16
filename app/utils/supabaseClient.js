@@ -1,7 +1,45 @@
 import { createClient } from '@supabase/supabase-js';
 
-export const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://awaxwejrhmjeqohrgidm.supabase.co';
-export const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF3YXh3ZWpyaG1qZXFvaHJnaWRtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ4NjI1NDcsImV4cCI6MjA5MDQzODU0N30.gOBhZkUQfKvUFBzk329zl4KEgZTl5y10Cnsp989y8hY';
+export const PRIMARY_SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://awaxwejrhmjeqohrgidm.supabase.co';
+export const PRIMARY_SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF3YXh3ZWpyaG1qZXFvaHJnaWRtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ4NjI1NDcsImV4cCI6MjA5MDQzODU0N30.gOBhZkUQfKvUFBzk329zl4KEgZTl5y10Cnsp989y8hY';
+
+export const FAILOVER_URL_STORAGE_KEY = 'pilana_failover_supabase_url';
+export const FAILOVER_KEY_STORAGE_KEY = 'pilana_failover_supabase_key';
+
+const resolveRuntimeSupabaseConfig = () => {
+    if (typeof window !== 'undefined') {
+        try {
+            const fUrl = (localStorage.getItem(FAILOVER_URL_STORAGE_KEY) || '').trim();
+            const fKey = (localStorage.getItem(FAILOVER_KEY_STORAGE_KEY) || '').trim();
+            if (fUrl.startsWith('https://') && fKey.length > 30) {
+                return { url: fUrl, key: fKey, isFailover: true };
+            }
+        } catch (e) {}
+    }
+    return { url: PRIMARY_SUPABASE_URL, key: PRIMARY_SUPABASE_ANON_KEY, isFailover: false };
+};
+
+const activeDbCfg = resolveRuntimeSupabaseConfig();
+export const SUPABASE_URL = activeDbCfg.url;
+export const SUPABASE_ANON_KEY = activeDbCfg.key;
+
+export const getActiveDatabaseInfo = () => ({
+    url: SUPABASE_URL,
+    primaryUrl: PRIMARY_SUPABASE_URL,
+    isFailover: activeDbCfg.isFailover,
+});
+
+export const aktivirajRezervnuBazu = (url, anonKey) => {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem(FAILOVER_URL_STORAGE_KEY, String(url || '').trim());
+    localStorage.setItem(FAILOVER_KEY_STORAGE_KEY, String(anonKey || '').trim());
+};
+
+export const vratiNaGlavnuBazu = () => {
+    if (typeof window === 'undefined') return;
+    localStorage.removeItem(FAILOVER_URL_STORAGE_KEY);
+    localStorage.removeItem(FAILOVER_KEY_STORAGE_KEY);
+};
 
 export const TELEGRAM_BOT_TOKEN = process.env.NEXT_PUBLIC_TELEGRAM_BOT_TOKEN || '';
 export const TELEGRAM_CHAT_ID = process.env.NEXT_PUBLIC_TELEGRAM_CHAT_ID || '';

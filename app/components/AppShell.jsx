@@ -4,7 +4,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { LayoutDashboard, Settings, Menu, X, User, MonitorSmartphone, Sun, Crown, Palette, Cpu, AlignJustify, LogOut, Move, Eye, EyeOff, Save, Sliders, Bell, Search, WifiOff, RefreshCw } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { Toaster, toast } from 'sonner';
-import { supabase } from '../utils/supabaseClient';
+import { supabase, getActiveDatabaseInfo, vratiNaGlavnuBazu } from '../utils/supabaseClient';
+import { provjeriStatusPovezanogFoldera, izvrsiSyncUPovezaniFolder } from '../utils/backupHelpers';
 import PametniDialog from './PametniDialog';
 import NotificationDetailModal from './NotificationDetailModal';
 import GlobalCommandPalette from './GlobalCommandPalette';
@@ -165,6 +166,35 @@ export default function AppShell({
             pokreniPametnaPodsjetnica(user).catch(() => {});
         }
     }, [user, initSettings]);
+
+    // ☁️ Automatski Live + Dnevni Backup u povezani OneDrive / Google Drive / Lokalni folder na odabranom kompjuteru
+    useEffect(() => {
+        if (typeof window === 'undefined' || user?.uloga !== 'superadmin') return;
+        let cancelled = false;
+        let running = false;
+
+        const tihiAutoBackup = async () => {
+            if (cancelled || running) return;
+            if (localStorage.getItem('pilana_auto_live_backup') === 'off') return;
+            try {
+                const st = await provjeriStatusPovezanogFoldera();
+                if (!st.connected || st.permission !== 'granted') return;
+                running = true;
+                await izvrsiSyncUPovezaniFolder({ requestPermissionIfNeeded: false, forceDailyArchive: false });
+            } catch (e) {
+            } finally {
+                running = false;
+            }
+        };
+
+        const initTimer = setTimeout(tihiAutoBackup, 12000);
+        const intervalTimer = setInterval(tihiAutoBackup, 10 * 60 * 1000); // svakih 10 minuta
+        return () => {
+            cancelled = true;
+            clearTimeout(initTimer);
+            clearInterval(intervalTimer);
+        };
+    }, [user?.uloga]);
 
     // ⌘ Ctrl+K / Cmd+K prečica, globalna kartica kupca i Offline-First auto-sync
     useEffect(() => {
@@ -1378,6 +1408,23 @@ export default function AppShell({
 
                 {/* JEDAN STABILAN <main> ZA SVE LAYOUTE — NACRTI SE NIKADA NE BRIŠU! */}
                 <main style={mainStyle} className={mainClass}>
+                    {getActiveDatabaseInfo().isFailover && (
+                        <div data-testid="failover-db-banner" className="mb-4 px-4 py-2.5 rounded-2xl bg-amber-950/60 border-2 border-amber-500 flex flex-wrap items-center justify-between gap-2 text-xs font-black text-amber-200 shadow-xl">
+                            <span>🟠 REZERVNA (FAILOVER) BAZA JE AKTIVNA — Sistem trenutno radi na rezervnoj bazi ({getActiveDatabaseInfo().url}).</span>
+                            {user?.uloga === 'superadmin' && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        vratiNaGlavnuBazu();
+                                        window.location.reload();
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase"
+                                >
+                                    🟢 Vrati na Glavnu Bazu
+                                </button>
+                            )}
+                        </div>
+                    )}
                     {(isOffline || offlineQueueCount > 0) && (
                         <div data-testid="offline-status-banner" className={`mb-4 px-4 py-2.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs font-black shadow-lg ${isOffline ? 'bg-amber-950/50 border-amber-500/60 text-amber-300' : 'bg-blue-950/40 border-blue-500/50 text-blue-300'}`}>
                             <div className="flex items-center gap-2">
