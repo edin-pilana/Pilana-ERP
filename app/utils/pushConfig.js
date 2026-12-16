@@ -93,29 +93,48 @@ const arraysEqual = (a, b) => {
 /**
  * Suptilan Web Audio zvučni signal (bez vanjskih audio fajlova) kada stigne novo obavještenje.
  */
-export const svirajZvukNotifikacije = (urgent = false) => {
+export const svirajZvukNotifikacije = (urgent = false, styleOverride = null) => {
     if (typeof window === 'undefined') return;
     try {
         if (localStorage.getItem('erp_notif_sound') === 'off') return;
+        const stil = styleOverride || localStorage.getItem('erp_notif_sound_style') || 'chime';
+        if (stil === 'off') return;
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return;
         const ctx = new AudioCtx();
         const now = ctx.currentTime;
-        const freqs = urgent ? [880, 1174.66, 1318.5] : [659.25, 880];
+
+        let freqs = urgent ? [880, 1174.66, 1318.5] : [659.25, 880];
+        let wave = 'sine';
+        let peak = 0.09;
+        let step = 0.11;
+
+        if (stil === 'industrial') {
+            freqs = urgent ? [784, 1046.5, 784, 1318.5] : [587.33, 880, 1174.66];
+            wave = 'triangle';
+            peak = 0.14;
+            step = 0.12;
+        } else if (stil === 'soft') {
+            freqs = urgent ? [523.25, 659.25] : [440, 554.37];
+            wave = 'sine';
+            peak = 0.05;
+            step = 0.13;
+        }
+
         freqs.forEach((f, idx) => {
             const osc = ctx.createOscillator();
             const gain = ctx.createGain();
-            osc.type = 'sine';
-            osc.frequency.setValueAtTime(f, now + idx * 0.11);
-            gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
-            gain.gain.exponentialRampToValueAtTime(0.09, now + idx * 0.11 + 0.02);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.22);
+            osc.type = wave;
+            osc.frequency.setValueAtTime(f, now + idx * step);
+            gain.gain.setValueAtTime(0.0001, now + idx * step);
+            gain.gain.exponentialRampToValueAtTime(peak, now + idx * step + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * step + 0.22);
             osc.connect(gain);
             gain.connect(ctx.destination);
-            osc.start(now + idx * 0.11);
-            osc.stop(now + idx * 0.11 + 0.24);
+            osc.start(now + idx * step);
+            osc.stop(now + idx * step + 0.24);
         });
-        setTimeout(() => { try { ctx.close(); } catch (e) {} }, 800);
+        setTimeout(() => { try { ctx.close(); } catch (e) {} }, 900);
     } catch (e) {}
 };
 

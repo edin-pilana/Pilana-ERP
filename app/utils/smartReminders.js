@@ -1,6 +1,6 @@
 "use client";
 import { supabase } from './supabaseClient';
-import { posaljiNotifikaciju } from './notificationHelpers';
+import { posaljiNotifikaciju, ucitajPolitikuNotifikacija } from './notificationHelpers';
 import { toLocalIso } from './dateHelpers';
 
 export const REMINDERS_CONFIG_KEY = 'smart_reminders_config';
@@ -76,8 +76,13 @@ export async function spasiRemindersConfig(config) {
  * Analizira stvarne dospjele neplaćene račune i zalihe ispod minimuma.
  */
 export async function izracunajStanjePodsjetnika(configOverride = null) {
-    const cfg = configOverride || (await ucitajRemindersConfig());
+    const [cfg, pol] = await Promise.all([
+        configOverride ? Promise.resolve(configOverride) : ucitajRemindersConfig(),
+        ucitajPolitikuNotifikacija(false),
+    ]);
     const danasIso = toLocalIso(new Date());
+    const minDanaPrag = Math.max(1, parseInt(pol?.pragovi?.minDanaKasnjenjaRacuna ?? 1, 10) || 1);
+    const minDugPrag = Math.max(0.5, parseFloat(pol?.pragovi?.minIznosDugaRacunaKM ?? 0.5) || 0.5);
 
     const [racRes, blagRes, pakRes, katRes] = await Promise.all([
         supabase.from('racuni').select('id, kupac_naziv, datum, rok_placanja, valuta, ukupno_sa_pdv, status'),
@@ -120,9 +125,10 @@ export async function izracunajStanjePodsjetnika(configOverride = null) {
             .reduce((s, u) => s + (parseFloat(u.iznos || 0) || 0), 0);
 
         const dugKM = parseFloat((ukupnoKM - uplacenoKM).toFixed(2));
-        if (dugKM <= 0.5) return;
+        if (dugKM < minDugPrag) return;
 
         const kasniDana = Math.max(1, Math.round((new Date(`${danasIso}T12:00:00`) - new Date(`${rokIso}T12:00:00`)) / 86400000));
+        if (kasniDana < minDanaPrag) return;
         dospjeliRacuni.push({
             id: r.id,
             kupac: r.kupac_naziv || 'Nepoznat kupac',

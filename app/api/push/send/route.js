@@ -6,6 +6,9 @@ import {
     getNazivModula,
     odrediModuleNotifikacije,
     izvuciEntiteteNotifikacije,
+    spojiPolitikuSaDefaultima,
+    trebaLiIsporuciNaKanal,
+    POLITIKA_MODUL_IME,
 } from '../../../utils/notificationHelpers';
 
 export const runtime = 'nodejs';
@@ -67,9 +70,10 @@ export async function POST(request) {
         const body = await request.json();
         const sb = supabase;
 
-        const [pretplateRes, pravilaRes, radniciRes] = await Promise.all([
+        const [pretplateRes, pravilaRes, politikaRes, radniciRes] = await Promise.all([
             sb.from('ui_postavke').select('postavke_jsonb').eq('modul_ime', 'push_pretplate').maybeSingle(),
             sb.from('ui_postavke').select('postavke_jsonb').eq('modul_ime', 'notifikacije_pravila').maybeSingle(),
+            sb.from('ui_postavke').select('postavke_jsonb').eq('modul_ime', POLITIKA_MODUL_IME).maybeSingle(),
             sb.from('radnici').select('id, ime_prezime, username, uloga, dozvole'),
         ]);
 
@@ -79,37 +83,49 @@ export async function POST(request) {
         const pravilaMapa = (pravilaRes.data?.postavke_jsonb && typeof pravilaRes.data.postavke_jsonb === 'object')
             ? pravilaRes.data.postavke_jsonb
             : {};
+        const politika = spojiPolitikuSaDefaultima(politikaRes.data?.postavke_jsonb || {});
         const radnici = Array.isArray(radniciRes.data) ? radniciRes.data : [];
 
         const targets = [];
 
-        // TEST MOD: šalje testnu push poruku na zadnji računar i mobitel odabranog korisnika
+        // TEST MOD: šalje testnu push poruku na zadnji računar i/ili mobitel odabranog korisnika
         if (body?.testOnly && body?.targetUser) {
             const key = norm(body.targetUser);
             const entry = pretplate[key] || Object.values(pretplate).find((e) => norm(e?.ime_prezime) === key || norm(e?.username) === key);
             if (!entry) {
                 return NextResponse.json({ ok: false, sent: 0, error: 'Nema aktivne push pretplate za vaš profil na ovom uređaju.' }, { status: 200 });
             }
+            const slots = body.targetSlot ? [body.targetSlot] : ['desktop', 'mobile'];
             const payload = JSON.stringify({
-                title: '🔔 Pilana ERP — Test Push Notifikacija',
-                body: `Push obavještenja za ${body.targetName || body.targetUser} rade ispravno i kada je aplikacija zatvorena!`,
+                title: body.customTitle || '🔔 Pilana ERP — Test Push Notifikacija',
+                body: body.customBody || `Push obavještenja za ${body.targetName || body.targetUser} rade ispravno i kada je aplikacija zatvorena!`,
                 tag: `pilana-test-${Date.now()}`,
                 url: '/',
-                urgent: true,
+                urgent: Boolean(politika.kako?.zadrziHitniPushNaEkranu !== false),
             });
-            for (const slot of ['desktop', 'mobile']) {
+            for (const slot of slots) {
                 if (entry[slot]?.subscription?.endpoint) {
                     targets.push({ userKey: key, slot, subscription: entry[slot].subscription, payload });
                 }
             }
         } else if (body?.notification) {
+            if (politika.globalnoOmoguceno === false) {
+                return NextResponse.json({ ok: true, sent: 0, skipped: 'globalno_iskljuceno', totalTargets: 0 });
+            }
             const notif = body.notification;
-            const cistiDetalji = ocistiTekstDetalja(notif.detalji || '');
+            let cistiDetalji = ocistiTekstDetalja(notif.detalji || '');
+            if (politika.kako?.sakrijIznoseNaZakljucanomEkranu) {
+                cistiDetalji = cistiDetalji.replace(/\b\d[\d.,]*\s*(?:KM|EUR|€)\b/gi, '*** KM');
+            }
+            if (politika.kako?.prikaziImeRadnikaUPushu !== false && notif.korisnik && !cistiDetalji.includes(notif.korisnik)) {
+                cistiDetalji = `${notif.korisnik}: ${cistiDetalji}`;
+            }
+
             const moduli = odrediModuleNotifikacije(notif);
             const nazivModula = moduli[0] ? getNazivModula(moduli[0]) : 'Pilana ERP';
             const parsed = izvuciEntiteteNotifikacije(notif);
             const jeOdobrenje = Boolean(parsed.approvalType) || String(notif.akcija || '').includes('ODOBRENJE');
-            const isUrgent = notif.nivo_alarma === 'CRVENO' || jeOdobrenje;
+            const isUrgent = (notif.nivo_alarma === 'CRVENO' || jeOdobrenje) && politika.kako?.zadrziHitniPushNaEkranu !== false;
 
             const ikona = notif.nivo_alarma === 'CRVENO' ? '🚨' : (jeOdobrenje ? '✅' : (notif.nivo_alarma === 'ŽUTO' ? '⚠️' : '🔔'));
             const title = `${ikona} ${jeOdobrenje ? 'ZAHTJEV ZA ODOBRENJE' : nazivModula} — ${notif.akcija || 'Obavještenje'}`;
@@ -122,7 +138,7 @@ export async function POST(request) {
                 urgent: isUrgent,
             });
 
-            // Pronađi sve registrovane korisnike koji po matrici pravila + dozvolama imaju pravo primiti ovu notifikaciju
+            // Pronađi sve registrovane korisnike koji po matrici pravila + politici kanala (Kada/Koje/Kome/Kako) trebaju primiti ovu notifikaciju
             for (const [userKey, entry] of Object.entries(pretplate)) {
                 if (!entry || (!entry.desktop?.subscription && !entry.mobile?.subscription)) continue;
 
@@ -133,9 +149,11 @@ export async function POST(request) {
                     dozvole: [],
                 };
 
-                if (!daLiJeNotifikacijaZaKorisnika(notif, radnik, pravilaMapa)) continue;
+                if (!daLiJeNotifikacijaZaKorisnika(notif, radnik, pravilaMapa, politika)) continue;
 
                 for (const slot of ['desktop', 'mobile']) {
+                    const kanalIme = slot === 'desktop' ? 'pushDesktop' : 'pushMobile';
+                    if (!trebaLiIsporuciNaKanal(notif, radnik, kanalIme, politika)) continue;
                     if (entry[slot]?.subscription?.endpoint) {
                         targets.push({ userKey, slot, subscription: entry[slot].subscription, payload });
                     }

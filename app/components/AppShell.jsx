@@ -21,6 +21,9 @@ import {
     daLiJeProcitanoZaKorisnika,
     ucitajNotifikacijeZaKorisnika,
     ucitajPravilaNotifikacija,
+    ucitajPolitikuNotifikacija,
+    getCachedPolitikaNotifikacija,
+    trebaLiIsporuciNaKanal,
     oznaciNotifikacijuProcitanom,
     oznaciNotifikacijeProcitanim,
     izvuciEntiteteNotifikacije,
@@ -86,6 +89,7 @@ export default function AppShell({
     const [pushStatus, setPushStatus] = useState({ supported: false, permission: 'default', thisDeviceActive: false, deviceType: 'desktop', desktopLabel: null, mobileLabel: null });
     const [pushBusy, setPushBusy] = useState(false);
     const [notifSoundOn, setNotifSoundOn] = useState(() => (typeof window !== 'undefined' ? localStorage.getItem('erp_notif_sound') !== 'off' : true));
+    const [notifPolitika, setNotifPolitika] = useState(() => getCachedPolitikaNotifikacija());
     const [pushPromptDismissed, setPushPromptDismissed] = useState(() => (typeof window !== 'undefined' ? sessionStorage.getItem('erp_push_banner_dismissed') === '1' : false));
 
     // State za uređivanje menija sa backup snapshotom (da Odustani zaista vrati prethodno stanje)
@@ -241,7 +245,13 @@ export default function AppShell({
         }
 
         const onOpenGlobalNotif = () => setIsNotifDrawerOpen(true);
+        const onPolitikaUpdated = (ev) => {
+            if (ev?.detail) setNotifPolitika(ev.detail);
+            else ucitajPolitikuNotifikacija(true).then(setNotifPolitika).catch(() => {});
+        };
         window.addEventListener('open_global_notif_drawer', onOpenGlobalNotif);
+        window.addEventListener('notifikacije_politika_updated', onPolitikaUpdated);
+        ucitajPolitikuNotifikacija(true).then(setNotifPolitika).catch(() => {});
 
         return () => {
             window.removeEventListener('keydown', onKeyDown);
@@ -249,6 +259,7 @@ export default function AppShell({
             window.removeEventListener('otvori_karticu_kupca', onOpenKartica);
             window.removeEventListener('fokus_obavjestenja', onFokusObavjestenja);
             window.removeEventListener('open_global_notif_drawer', onOpenGlobalNotif);
+            window.removeEventListener('notifikacije_politika_updated', onPolitikaUpdated);
             window.removeEventListener('offline_queue_updated', onQueueUpdate);
             window.removeEventListener('offline', onOffline);
             window.removeEventListener('online', onOnline);
@@ -264,10 +275,13 @@ export default function AppShell({
             seenToastIdsRef.current.delete(first);
         }
 
-        if (typeof window !== 'undefined' && window.navigator?.vibrate) {
+        const pol = getCachedPolitikaNotifikacija();
+        if (pol?.kako?.vibracijaMobitel !== false && typeof window !== 'undefined' && window.navigator?.vibrate) {
             window.navigator.vibrate([180, 90, 180]);
         }
-        svirajZvukNotifikacije(novi.nivo_alarma === 'CRVENO');
+        if (trebaLiIsporuciNaKanal(novi, user, 'zvuk', pol)) {
+            svirajZvukNotifikacije(novi.nivo_alarma === 'CRVENO', pol?.kako?.zvukStil);
+        }
 
         const tekst = ocistiTekstDetalja(novi.detalji);
         const jeLicno = daLiJeLicnaNotifikacijaZaKorisnika(novi, user);
@@ -278,7 +292,8 @@ export default function AppShell({
                 typeof window !== 'undefined' &&
                 'Notification' in window &&
                 Notification.permission === 'granted' &&
-                document.visibilityState !== 'visible'
+                document.visibilityState !== 'visible' &&
+                trebaLiIsporuciNaKanal(novi, user, 'push', pol)
             ) {
                 const osNotif = new Notification(`${novi.nivo_alarma === 'CRVENO' ? '🚨' : '🔔'} ${novi.akcija || 'Pilana ERP'}`, {
                     body: tekst || 'Novo obavještenje u ERP sistemu.',
@@ -293,8 +308,12 @@ export default function AppShell({
             }
         } catch (e) {}
 
+        if (!trebaLiIsporuciNaKanal(novi, user, 'toast', pol)) return;
+
+        const hitnoMs = Math.max(3, Number(pol?.kako?.toastHitnoTrajanjeSekundi || 10)) * 1000;
+        const stdMs = Math.max(3, Number(pol?.kako?.toastTrajanjeSekundi || 6)) * 1000;
         const toastOpts = {
-            duration: novi.nivo_alarma === 'CRVENO' ? 9000 : 6800,
+            duration: novi.nivo_alarma === 'CRVENO' ? hitnoMs : stdMs,
             action: {
                 label: 'Otvori',
                 onClick: () => setSelectedNotif(novi),
@@ -323,7 +342,12 @@ export default function AppShell({
             // ali obavijesti korisnika jednim čistim sažetkom ako ima nepročitanih alarma!
             neprocitane.forEach((n) => { if (n?.id) seenToastIdsRef.current.add(n.id); });
             initialNotifLoadedRef.current = true;
-            if (neprocitane.length > 0 && typeof window !== 'undefined' && !sessionStorage.getItem('erp_initial_notif_shown')) {
+            if (
+                neprocitane.length > 0 &&
+                getCachedPolitikaNotifikacija()?.kako?.prikaziSazetakPriPrijavi !== false &&
+                typeof window !== 'undefined' &&
+                !sessionStorage.getItem('erp_initial_notif_shown')
+            ) {
                 sessionStorage.setItem('erp_initial_notif_shown', '1');
                 const hitnih = neprocitane.filter((n) => n.nivo_alarma === 'CRVENO').length;
                 toast.info(
@@ -938,6 +962,22 @@ export default function AppShell({
                                     🧪 Testiraj
                                 </button>
                             </div>
+                            {isAdmin && (
+                                <button
+                                    type="button"
+                                    data-testid="open-notif-rules-from-drawer-btn"
+                                    onClick={() => {
+                                        setIsNotifDrawerOpen(false);
+                                        try { localStorage.setItem('erp_settings_open_tab', 'obavjestenja'); } catch (e) {}
+                                        onModuleChange('podesavanja');
+                                        window.dispatchEvent(new CustomEvent('otvori_podesavanja_tab', { detail: { tab: 'obavjestenja' } }));
+                                    }}
+                                    className="w-full py-1.5 px-3 rounded-xl bg-theme-card/80 hover:bg-theme-accent/20 border border-theme-border hover:border-theme-accent text-[9px] font-black uppercase text-theme-muted hover:text-theme-text transition-all flex items-center justify-between"
+                                >
+                                    <span>⚙️ Detaljna pravila (Kada • Koje • Kome • Kako)</span>
+                                    <span>→</span>
+                                </button>
+                            )}
                         </div>
 
                         <div className="flex items-center justify-between gap-2 mb-3">
@@ -1572,11 +1612,11 @@ export default function AppShell({
                 theme={localTheme === 'light' ? 'light' : 'dark'}
                 richColors
                 closeButton
-                position="top-right"
+                position={notifPolitika?.kako?.toastPozicija || 'top-right'}
                 expand={true}
                 gap={10}
                 toastOptions={{
-                    duration: 4200,
+                    duration: Math.max(3, Number(notifPolitika?.kako?.toastTrajanjeSekundi || 5)) * 1000,
                 }}
             />
 

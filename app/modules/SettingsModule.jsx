@@ -10,6 +10,7 @@ import {
 } from '../utils/notificationHelpers';
 import { DOZVOLA_KREDITNI_LIMIT } from '../utils/kupacKreditHelpers';
 import BackupRecoveryTab from '../components/BackupRecoveryTab';
+import NotifikacijeSettingsTab from '../components/NotifikacijeSettingsTab';
 import { toast } from 'sonner';
 
 function SettingsSearchable({ label, value, onChange, list = [], placeholder="..." }) {
@@ -2205,10 +2206,32 @@ function TabBrending({ prikaziDialog, zatvoriDialog }) {
 }
 
 export default function SettingsModule({ user, onExit, lockedTab }) {
-    const [tab, setTab] = useState(lockedTab || 'sumarije');
+    const [tab, setTab] = useState(() => {
+        if (lockedTab) return lockedTab;
+        if (typeof window !== 'undefined') {
+            const pending = localStorage.getItem('erp_settings_open_tab');
+            if (pending) {
+                localStorage.removeItem('erp_settings_open_tab');
+                return pending;
+            }
+        }
+        return 'obavjestenja';
+    });
+    const [settingsSearch, setSettingsSearch] = useState('');
+    const [activeGroup, setActiveGroup] = useState('SVE');
     const [dialog, setDialog] = useState({ isOpen: false });
     const prikaziDialog = (opcije) => setDialog({ isOpen: true, confirmText: 'POTVRDI', cancelText: 'ZATVORI', ...opcije });
     const zatvoriDialog = () => setDialog({ isOpen: false });
+
+    useEffect(() => {
+        const onJumpTab = (ev) => {
+            if (ev?.detail?.tab && !lockedTab) {
+                setTab(ev.detail.tab);
+            }
+        };
+        window.addEventListener('otvori_podesavanja_tab', onJumpTab);
+        return () => window.removeEventListener('otvori_podesavanja_tab', onJumpTab);
+    }, [lockedTab]);
 
     const currentUser = useMemo(() => {
         if (user?.uloga || user?.username) return user;
@@ -2220,46 +2243,241 @@ export default function SettingsModule({ user, onExit, lockedTab }) {
     }, [user]);
 
     const isSuperadmin = currentUser?.uloga === 'superadmin';
-    const tabs = [
-        'sumarije', 'prevoznici', 'masine', 'katalog', 'kupci', 'radnici', 'blagajna', 'brending',
-        ...(isSuperadmin ? ['backup'] : []),
+
+    const sveKarticePodesavanja = useMemo(() => {
+        const items = [
+            {
+                id: 'obavjestenja',
+                grupa: 'SISTEM',
+                ikona: '🔔',
+                naziv: 'Obavještenja & Push',
+                opis: 'Kada, koje, kome i kako stižu alarmi, zvuk i Push poruke',
+                keywords: 'notifikacije obavjestenja push zvuk tiho vrijeme nocni mir mobitel laptop rabat alarmi telegram webhook',
+            },
+            {
+                id: 'brending',
+                grupa: 'SISTEM',
+                ikona: '🎨',
+                naziv: 'Firma, Izgled & Print',
+                opis: 'Naziv aplikacije, podaci firme za PDF, logotipi i footer',
+                keywords: 'brending logo pdf print memorandum naziv firme adresa telefon footer cloud',
+            },
+            {
+                id: 'radnici',
+                grupa: 'TIM',
+                ikona: '👷',
+                naziv: 'Radnici & Dozvole',
+                opis: 'Korisnički nalozi, lozinke, satnice, QR kartice i pristup modulima',
+                keywords: 'radnici korisnici lozinka password satnica godisnji qr kartica dozvole uloge',
+            },
+            ...(isSuperadmin
+                ? [{
+                    id: 'backup',
+                    grupa: 'TIM',
+                    ikona: '🛡️',
+                    naziv: 'Backup & Oporavak',
+                    opis: 'Dnevni backup, Live OneDrive/Google Drive i rezervna baza',
+                    keywords: 'backup sigurnosna kopija restore oporavak onedrive google drive sql json failover',
+                }]
+                : []),
+            {
+                id: 'sumarije',
+                grupa: 'POGON',
+                ikona: '🌲',
+                ikonaBg: 'emerald',
+                naziv: 'Šumarije & Cjenovnik',
+                opis: 'Šumarije, podružnice, vrste drveta, klase i cijene trupaca',
+                keywords: 'sumarije podruznice vrste drveta klase trupci cjenovnik prevoz',
+            },
+            {
+                id: 'prevoznici',
+                grupa: 'POGON',
+                ikona: '🚚',
+                naziv: 'Prevoznici',
+                opis: 'Evidencija prevoznika, kamiona i registarskih oznaka',
+                keywords: 'prevoznici kamioni registracija transport vozaci',
+            },
+            {
+                id: 'masine',
+                grupa: 'POGON',
+                ikona: '⚙️',
+                naziv: 'Mašine & Kapaciteti',
+                opis: 'Mašine u pilani i doradi, dnevni kapaciteti (m³) i troškovi',
+                keywords: 'masine brenta viselisni susara kapacitet struja satnica',
+            },
+            {
+                id: 'katalog',
+                grupa: 'POGON',
+                ikona: '📦',
+                naziv: 'Katalog & BOM',
+                opis: 'Šifarnik proizvoda, dimenzije, cijene i tehnološke faze obrade',
+                keywords: 'katalog proizvodi artikli dimenzije cijene tehnologija bom faze',
+            },
+            {
+                id: 'kupci',
+                grupa: 'FINANSIJE',
+                ikona: '🤝',
+                naziv: 'Kupci & Rabati',
+                opis: 'Kupci, PDV brojevi, adrese i automatska pravila rabata (0–100%)',
+                keywords: 'kupci klijenti pdv adresa rabat popust kreditni limit',
+            },
+            {
+                id: 'blagajna',
+                grupa: 'FINANSIJE',
+                ikona: '🗂️',
+                naziv: 'Blagajna Kategorije',
+                opis: 'Kategorije prihoda (ULAZ) i troškova (IZLAZ) u blagajni',
+                keywords: 'blagajna kasa kategorije ulaz izlaz prihodi troskovi',
+            },
+        ];
+        return items;
+    }, [isSuperadmin]);
+
+    const grupeMeta = [
+        { id: 'SVE', naziv: 'Sve postavke', ikona: '🎛️' },
+        { id: 'SISTEM', naziv: 'Sistem & Obavještenja', ikona: '🔔' },
+        { id: 'TIM', naziv: 'Tim & Sigurnost', ikona: '👥' },
+        { id: 'POGON', naziv: 'Pogon & Proizvodnja', ikona: '🌲' },
+        { id: 'FINANSIJE', naziv: 'Komercijala & Finansije', ikona: '💼' },
     ];
-    const labels = {
-        sumarije: '🌲 Šumarije',
-        prevoznici: '🚚 Prevoznici',
-        masine: '⚙️ Mašine',
-        katalog: '📦 Katalog',
-        kupci: '🤝 Kupci',
-        radnici: '👷 Radnici',
-        blagajna: '🗂️ Kase / Kat.',
-        brending: '🎨 Brending / Print',
-        backup: '🛡️ Backup & Oporavak',
-    };
+
+    const filtriraneKartice = useMemo(() => {
+        const q = settingsSearch.trim().toLowerCase();
+        return sveKarticePodesavanja.filter((item) => {
+            if (activeGroup !== 'SVE' && item.grupa !== activeGroup) return false;
+            if (!q) return true;
+            return (
+                item.naziv.toLowerCase().includes(q) ||
+                item.opis.toLowerCase().includes(q) ||
+                item.keywords.toLowerCase().includes(q)
+            );
+        });
+    }, [sveKarticePodesavanja, activeGroup, settingsSearch]);
+
+    const aktivnaKarticaMeta = sveKarticePodesavanja.find((k) => k.id === tab) || sveKarticePodesavanja[0];
 
     return (
-        <div className="p-4 max-w-7xl mx-auto space-y-6">
+        <div className="p-3 sm:p-4 max-w-7xl mx-auto space-y-5">
             <PametniDialog {...dialog} />
-            <div className="flex flex-col md:flex-row justify-between items-center bg-theme-card backdrop-blur-[var(--glass-blur)] p-4 rounded-[2rem] border border-theme-border shadow-xl gap-4">
-                <div className="flex items-center gap-4">
-                    <button onClick={onExit} className={`text-[10px] px-5 py-3 rounded-xl uppercase font-black transition-all shadow-md ${lockedTab ? 'bg-red-600 text-white hover:bg-red-500' : 'bg-theme-panel text-theme-text border border-theme-border hover:bg-slate-700 hover:text-white'}`}>
-                        {lockedTab ? '✕ ZATVORI I NASTAVI RAD' : '← Nazad u Meni'}
-                    </button>
-                    <h2 className={`${lockedTab ? 'text-amber-500' : 'text-slate-400'} font-black tracking-widest uppercase text-xs md:text-sm hidden md:block`}>
-                        {lockedTab ? '⚡ BRZI UNOS PODATAKA' : '⚙️ ERP CENTRALNE POSTAVKE'}
-                    </h2>
-                </div>
-                
-                {!lockedTab && (
-                    <div className="flex flex-wrap gap-2 justify-center bg-theme-panel p-2 rounded-2xl border border-theme-border shadow-inner">
-                        {tabs.map(t => (
-                            <button key={t} onClick={() => setTab(t)} className={`px-4 py-2.5 rounded-xl transition-all text-[9px] tracking-widest uppercase font-black ${tab === t ? 'bg-theme-accent border border-blue-400 text-white shadow-md' : 'bg-transparent text-slate-400 hover:text-theme-text hover:bg-theme-card'}`}>
-                                {labels[t]}
-                            </button>
-                        ))}
+
+            {/* GLAVNO ZAGLAVLJE PODEŠAVANJA SA PRETRAGOM I GRUPAMA */}
+            <div className="bg-theme-card backdrop-blur-[var(--glass-blur)] p-4 sm:p-5 rounded-[2rem] border border-theme-border shadow-xl space-y-4">
+                <div className="flex flex-col md:flex-row justify-between md:items-center gap-3">
+                    <div className="flex items-center gap-3">
+                        <button
+                            type="button"
+                            onClick={onExit}
+                            className={`text-[10px] px-4 py-3 rounded-xl uppercase font-black transition-all shadow-md shrink-0 ${
+                                lockedTab
+                                    ? 'bg-red-600 text-white hover:bg-red-500'
+                                    : 'bg-theme-panel text-theme-text border border-theme-border hover:bg-slate-700 hover:text-white'
+                            }`}
+                        >
+                            {lockedTab ? '✕ ZATVORI I NASTAVI RAD' : '← Nazad u Meni'}
+                        </button>
+                        <div>
+                            <h2 className={`${lockedTab ? 'text-amber-500' : 'text-theme-text'} font-black tracking-wider uppercase text-sm sm:text-base`}>
+                                {lockedTab ? '⚡ BRZI UNOS PODATAKA' : '⚙️ Centar za Podešavanja Aplikacije'}
+                            </h2>
+                            {!lockedTab && (
+                                <p className="text-[11px] text-theme-muted font-medium">
+                                    Pregledno upravljanje obavještenjima, Push porukama, korisnicima, proizvodnjom i sigurnosnim kopijama
+                                </p>
+                            )}
+                        </div>
                     </div>
+
+                    {!lockedTab && (
+                        <div className="w-full md:w-80">
+                            <input
+                                type="text"
+                                data-testid="settings-global-search"
+                                value={settingsSearch}
+                                onChange={(e) => {
+                                    setSettingsSearch(e.target.value);
+                                    if (e.target.value.trim()) setActiveGroup('SVE');
+                                }}
+                                placeholder="🔍 Pretraži postavke (npr. push, rabat, kupci...)"
+                                className="w-full p-3 rounded-xl bg-theme-panel border border-theme-border text-xs font-bold text-theme-text outline-none focus:border-theme-accent"
+                            />
+                        </div>
+                    )}
+                </div>
+
+                {!lockedTab && (
+                    <>
+                        {/* FILTER KATEGORIJA */}
+                        <div className="flex flex-wrap gap-1.5 border-t border-theme-border pt-3">
+                            {grupeMeta.map((g) => (
+                                <button
+                                    key={g.id}
+                                    type="button"
+                                    onClick={() => setActiveGroup(g.id)}
+                                    className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border ${
+                                        activeGroup === g.id
+                                            ? 'bg-theme-accent/20 text-theme-accent border-theme-accent/50'
+                                            : 'bg-theme-panel/60 text-theme-muted border-transparent hover:text-theme-text'
+                                    }`}
+                                >
+                                    {g.ikona} {g.naziv}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* PREGLEDNE KARTICE SEKCIJA */}
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                            {filtriraneKartice.map((item) => {
+                                const isSelected = tab === item.id;
+                                return (
+                                    <button
+                                        key={item.id}
+                                        type="button"
+                                        data-testid={`settings-tab-${item.id}`}
+                                        onClick={() => setTab(item.id)}
+                                        className={`p-3 rounded-2xl border text-left transition-all flex flex-col justify-between ${
+                                            isSelected
+                                                ? 'bg-theme-accent text-white border-blue-400 shadow-lg scale-[1.01]'
+                                                : 'bg-theme-panel/80 text-theme-text border-theme-border hover:border-theme-accent/60 hover:bg-theme-panel'
+                                        }`}
+                                    >
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-base">{item.ikona}</span>
+                                            <span className="text-[11px] font-black uppercase leading-tight truncate">{item.naziv}</span>
+                                        </div>
+                                        <p className={`text-[9px] mt-1.5 line-clamp-2 leading-snug ${isSelected ? 'text-blue-100' : 'text-theme-muted'}`}>
+                                            {item.opis}
+                                        </p>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </>
                 )}
             </div>
-            
+
+            {/* OZNAKA TRENUTNO OTVORENE SEKCIJE */}
+            {!lockedTab && aktivnaKarticaMeta && (
+                <div className="px-4 py-2.5 rounded-2xl bg-theme-card/70 border border-theme-border flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 text-xs">
+                        <span className="text-lg">{aktivnaKarticaMeta.ikona}</span>
+                        <div>
+                            <span className="font-black uppercase text-theme-text">{aktivnaKarticaMeta.naziv}</span>
+                            <span className="text-theme-muted ml-2 hidden sm:inline">— {aktivnaKarticaMeta.opis}</span>
+                        </div>
+                    </div>
+                    {tab === 'radnici' && (
+                        <button
+                            type="button"
+                            onClick={() => setTab('obavjestenja')}
+                            className="px-3 py-1.5 rounded-xl bg-theme-accent/20 text-theme-accent border border-theme-accent/40 text-[10px] font-black uppercase hover:bg-theme-accent hover:text-white transition-all"
+                        >
+                            🔔 Otvori Detaljna Pravila Obavještenja & Push →
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {tab === 'obavjestenja' && <NotifikacijeSettingsTab currentUser={currentUser} />}
             {tab === 'sumarije' && <TabSumarije prikaziDialog={prikaziDialog} zatvoriDialog={zatvoriDialog} />}
             {tab === 'prevoznici' && <TabPrevoznici prikaziDialog={prikaziDialog} zatvoriDialog={zatvoriDialog} />}
             {tab === 'masine' && <TabMasine prikaziDialog={prikaziDialog} zatvoriDialog={zatvoriDialog} />}

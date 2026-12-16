@@ -3,17 +3,70 @@ import { supabase } from './supabaseClient';
 const META_REGEX = /\s*\[\[META:(\{[\s\S]*?\})\]\]\s*$/;
 const PRAVILA_MODUL_IME = 'notifikacije_pravila';
 const PRAVILA_LS_KEY = 'erp_notifikacije_pravila_cache';
+export const POLITIKA_MODUL_IME = 'notifikacije_politika';
+const POLITIKA_LS_KEY = 'erp_notifikacije_politika_cache';
 
 export const NOTIF_KATEGORIJE = [
-    { id: 'PONUDE_RABAT', kratki: 'Rabat', naziv: 'Ručni rabat (Ponude)', ikona: '🏷️', opis: 'Upozorenja kada neko ručno promijeni rabat ili cijenu na ponudi' },
-    { id: 'PONUDE_ODOBRENJE', kratki: 'Ponuda/RN', naziv: 'Odobrenje Ponuda ↔ RN', ikona: '📝', opis: 'Zahtjevi za odobrenje kada Radni Nalog odstupa od Ponude' },
-    { id: 'REKLAMACIJE', kratki: 'Reklamacije', naziv: 'Reklamacije i Povrati', ikona: '⚠️', opis: 'Nove reklamacije paketa i zahtjevi za odobrenje povrata' },
-    { id: 'HR_ODMOR', kratki: 'HR Odmor', naziv: 'HR Zahtjevi za Odmor', ikona: '🏖️', opis: 'Zahtjevi radnika za godišnji odmor, bolovanje i korekcije sati' },
-    { id: 'BLAGAJNA_ALARM', kratki: 'Blagajna', naziv: 'Alarmi Blagajne / Kase', ikona: '💵', opis: 'Kritične izmjene, storniranja i brisanja uplata u blagajni' },
-    { id: 'OTPREMNICE_ALARM', kratki: 'Otpremnice', naziv: 'Alarmi Otpremnica', ikona: '🚚', opis: 'Povrati djelimične otpreme i kritične izmjene otpremnica' },
-    { id: 'PROIZVODNJA_LAGER', kratki: 'Pogon/Lager', naziv: 'Pogon, Prijem i Lager', ikona: '🏭', opis: 'Alarmi u prijemu, prorezu, pilani, doradi, planiranju i lageru' },
-    { id: 'LICNE_PORUKE', kratki: 'Lične', naziv: 'Lične notifikacije za korisnika', ikona: '🎯', opis: 'Poruke naslovljene direktno na tog korisnika (npr. odobren godišnji)' },
+    { id: 'PONUDE_RABAT', kratki: 'Rabat', naziv: 'Ručni rabat i cijene (Ponude)', ikona: '🏷️', grupa: 'Komercijala', defaultNivo: 'ŽUTO', opis: 'Upozorenja kada neko ručno promijeni rabat ili cijenu na ponudi' },
+    { id: 'PONUDE_ODOBRENJE', kratki: 'Ponuda/RN', naziv: 'Odobrenje Ponuda ↔ RN', ikona: '📝', grupa: 'Komercijala', defaultNivo: 'CRVENO', opis: 'Zahtjevi za odobrenje kada Radni Nalog odstupa od zaključane Ponude' },
+    { id: 'DOSPJELI_RACUNI', kratki: 'Dugovanja', naziv: 'Dospjeli neplaćeni računi', ikona: '🧾', grupa: 'Finansije', defaultNivo: 'ŽUTO', opis: 'Automatski podsjetnici za kupce koji kasne sa plaćanjem faktura' },
+    { id: 'BLAGAJNA_ALARM', kratki: 'Blagajna', naziv: 'Alarmi Blagajne i Kase', ikona: '💵', grupa: 'Finansije', defaultNivo: 'CRVENO', opis: 'Kritične izmjene, storniranja i brisanja uplata/isplata u blagajni' },
+    { id: 'REKLAMACIJE', kratki: 'Reklamacije', naziv: 'Reklamacije i Povrati', ikona: '⚠️', grupa: 'Komercijala', defaultNivo: 'CRVENO', opis: 'Nove reklamacije paketa od kupaca i zahtjevi za odobrenje povrata' },
+    { id: 'OTPREMNICE_ALARM', kratki: 'Otpremnice', naziv: 'Alarmi Otpremnica i Utovara', ikona: '🚚', grupa: 'Logistika', defaultNivo: 'ŽUTO', opis: 'Povrati djelimične otpreme, storniranja i izmjene otpremnica' },
+    { id: 'PROIZVODNJA_LAGER', kratki: 'Pogon/Lager', naziv: 'Pogon, Prijem i Zastoji', ikona: '🏭', grupa: 'Proizvodnja', defaultNivo: 'ŽUTO', opis: 'Zastoji mašina, otključavanje/brisanje paketa i alarmi u pogonu' },
+    { id: 'NISKE_ZALIHE', kratki: 'Min. Zaliha', naziv: 'Niske zalihe na lageru', ikona: '📦', grupa: 'Proizvodnja', defaultNivo: 'ŽUTO', opis: 'Upozorenje kada količina artikla na lageru padne ispod minimalnog praga (m³)' },
+    { id: 'HR_ODMOR', kratki: 'HR Odmor', naziv: 'HR Odmori i Radno vrijeme', ikona: '🏖️', grupa: 'Ljudski resursi', defaultNivo: 'ŽUTO', opis: 'Zahtjevi radnika za godišnji odmor, bolovanje i korekcije sati' },
+    { id: 'LICNE_PORUKE', kratki: 'Lične', naziv: 'Lične poruke za korisnika', ikona: '🎯', grupa: 'Lično', defaultNivo: 'INFO', opis: 'Poruke naslovljene direktno na konkretnog radnika (npr. odobren godišnji)' },
 ];
+
+export const DEFAULT_NOTIF_POLITIKA = {
+    globalnoOmoguceno: true,
+    // 1. KADA (Raspored, Tiho vrijeme, Vikend, Anti-spam, Dnevni podsjetnici)
+    kada: {
+        tihoVrijemeOmoguceno: false,
+        tihoOd: '22:00',
+        tihoDo: '06:30',
+        hitnoPremoscavaTihoVrijeme: true, // CRVENO i zahtjevi za odobrenje prolaze i noću
+        vikendSamoHitno: false, // Nedjeljom utišaj ŽUTO/INFO push poruke
+        dedupProzorMinuta: 1, // Sprječava dupliranje identičnog alarma u X minuta
+        vrijemeDnevnogPodsjetnika: '07:30',
+    },
+    // 2. KOJE (Pragovi okidanja i pravila po svakoj vrsti događaja)
+    pragovi: {
+        minRabatUpozorenjePosto: 0,
+        minZastojMasineMinuta: 15,
+        minDanaKasnjenjaRacuna: 1,
+        minIznosDugaRacunaKM: 10,
+    },
+    dogadjaji: Object.fromEntries(
+        [
+            ['PONUDE_RABAT', { aktivno: true, nivo: 'ŽUTO', zvonce: true, toast: true, zvuk: true, push: true, eksterni: false }],
+            ['PONUDE_ODOBRENJE', { aktivno: true, nivo: 'CRVENO', zvonce: true, toast: true, zvuk: true, push: true, eksterni: true }],
+            ['DOSPJELI_RACUNI', { aktivno: true, nivo: 'ŽUTO', zvonce: true, toast: true, zvuk: false, push: true, eksterni: false }],
+            ['BLAGAJNA_ALARM', { aktivno: true, nivo: 'CRVENO', zvonce: true, toast: true, zvuk: true, push: true, eksterni: true }],
+            ['REKLAMACIJE', { aktivno: true, nivo: 'CRVENO', zvonce: true, toast: true, zvuk: true, push: true, eksterni: true }],
+            ['OTPREMNICE_ALARM', { aktivno: true, nivo: 'ŽUTO', zvonce: true, toast: true, zvuk: true, push: true, eksterni: false }],
+            ['PROIZVODNJA_LAGER', { aktivno: true, nivo: 'ŽUTO', zvonce: true, toast: true, zvuk: true, push: false, eksterni: false }],
+            ['NISKE_ZALIHE', { aktivno: true, nivo: 'ŽUTO', zvonce: true, toast: true, zvuk: false, push: true, eksterni: false }],
+            ['HR_ODMOR', { aktivno: true, nivo: 'ŽUTO', zvonce: true, toast: true, zvuk: true, push: true, eksterni: false }],
+            ['LICNE_PORUKE', { aktivno: true, nivo: 'INFO', zvonce: true, toast: true, zvuk: true, push: true, eksterni: false }],
+        ]
+    ),
+    // 3. KOME (Fino upravljanje kanalima po korisniku: ko prima Push na mobitel, ko na laptop, a ko samo u aplikaciji)
+    kanaliKorisnika: {}, // { [username]: { zvonce: true, toast: true, zvuk: true, pushDesktop: true, pushMobile: true } }
+    // 4. KAKO (Izgled na ekranu, pozicija, trajanje, zvuk, stil Push poruke na zaključanom ekranu)
+    kako: {
+        toastPozicija: 'top-right', // 'top-right' | 'top-center' | 'bottom-right'
+        toastTrajanjeSekundi: 6,
+        toastHitnoTrajanjeSekundi: 10,
+        zvukStil: 'chime', // 'chime' | 'industrial' | 'soft' | 'off'
+        vibracijaMobitel: true,
+        prikaziSazetakPriPrijavi: true,
+        zadrziHitniPushNaEkranu: true, // requireInteraction za CRVENO / odobrenja
+        prikaziImeRadnikaUPushu: true,
+        sakrijIznoseNaZakljucanomEkranu: false,
+    },
+};
 
 export const MODUL_META = {
     prijem: { naziv: 'Prijem Trupaca', appId: 'prijem', dozvola: 'Prijem trupaca', ikona: '🌲' },
@@ -109,17 +162,173 @@ export const getPraviloKorisnika = (user, pravilaMapa = null) => {
     return matchKey ? mapa[matchKey] : null;
 };
 
+let politikaCache = null;
+let politikaLoadedAt = 0;
+
+export const spojiPolitikuSaDefaultima = (raw = {}) => {
+    const p = (raw && typeof raw === 'object') ? raw : {};
+    const dogadjaji = { ...DEFAULT_NOTIF_POLITIKA.dogadjaji };
+    if (p.dogadjaji && typeof p.dogadjaji === 'object') {
+        Object.keys(dogadjaji).forEach((k) => {
+            if (p.dogadjaji[k] && typeof p.dogadjaji[k] === 'object') {
+                dogadjaji[k] = { ...dogadjaji[k], ...p.dogadjaji[k] };
+            }
+        });
+    }
+    return {
+        globalnoOmoguceno: p.globalnoOmoguceno !== false,
+        kada: { ...DEFAULT_NOTIF_POLITIKA.kada, ...(p.kada || {}) },
+        pragovi: { ...DEFAULT_NOTIF_POLITIKA.pragovi, ...(p.pragovi || {}) },
+        dogadjaji,
+        kanaliKorisnika: (p.kanaliKorisnika && typeof p.kanaliKorisnika === 'object') ? p.kanaliKorisnika : {},
+        kako: { ...DEFAULT_NOTIF_POLITIKA.kako, ...(p.kako || {}) },
+    };
+};
+
+export const getCachedPolitikaNotifikacija = () => {
+    if (politikaCache) return politikaCache;
+    if (typeof window !== 'undefined') {
+        try {
+            const raw = localStorage.getItem(POLITIKA_LS_KEY);
+            if (raw) {
+                politikaCache = spojiPolitikuSaDefaultima(JSON.parse(raw));
+                return politikaCache;
+            }
+        } catch (e) {}
+    }
+    return spojiPolitikuSaDefaultima({});
+};
+
+export const ucitajPolitikuNotifikacija = async (force = false) => {
+    const now = Date.now();
+    if (!force && politikaCache && now - politikaLoadedAt < 8000) {
+        return politikaCache;
+    }
+    try {
+        const { data } = await supabase
+            .from('ui_postavke')
+            .select('postavke_jsonb')
+            .eq('modul_ime', POLITIKA_MODUL_IME)
+            .maybeSingle();
+        const merged = spojiPolitikuSaDefaultima(data?.postavke_jsonb || {});
+        politikaCache = merged;
+        politikaLoadedAt = now;
+        if (typeof window !== 'undefined') {
+            try { localStorage.setItem(POLITIKA_LS_KEY, JSON.stringify(merged)); } catch (e) {}
+        }
+        return merged;
+    } catch (e) {
+        return getCachedPolitikaNotifikacija();
+    }
+};
+
+export const spasiPolitikuNotifikacija = async (novaPolitika) => {
+    const clean = spojiPolitikuSaDefaultima(novaPolitika);
+    const { error } = await supabase
+        .from('ui_postavke')
+        .upsert([{ modul_ime: POLITIKA_MODUL_IME, postavke_jsonb: clean }], { onConflict: 'modul_ime' });
+    if (!error) {
+        politikaCache = clean;
+        politikaLoadedAt = Date.now();
+        if (typeof window !== 'undefined') {
+            try {
+                localStorage.setItem(POLITIKA_LS_KEY, JSON.stringify(clean));
+                localStorage.setItem('erp_notif_sound_style', clean.kako?.zvukStil || 'chime');
+            } catch (e) {}
+            window.dispatchEvent(new CustomEvent('notifikacije_politika_updated', { detail: clean }));
+            window.dispatchEvent(new CustomEvent('notifikacije_updated'));
+        }
+    }
+    return { error, politika: clean };
+};
+
+export const getKanaliKorisnika = (user, politikaOverride = null) => {
+    const pol = politikaOverride || getCachedPolitikaNotifikacija();
+    const mapa = pol?.kanaliKorisnika || {};
+    const uKey = normText(user?.username);
+    const iKey = normText(user?.ime_prezime);
+    const custom = (uKey && mapa[uKey]) || (iKey && mapa[iKey]) || null;
+    return {
+        zvonce: custom?.zvonce !== false,
+        toast: custom?.toast !== false,
+        zvuk: custom?.zvuk !== false,
+        pushDesktop: custom?.pushDesktop !== false,
+        pushMobile: custom?.pushMobile !== false,
+    };
+};
+
+export const daLiJeTrenutnoTihoVrijeme = (politikaOverride = null, nowDate = null) => {
+    const pol = politikaOverride || getCachedPolitikaNotifikacija();
+    const d = nowDate || new Date();
+    const kada = pol?.kada || DEFAULT_NOTIF_POLITIKA.kada;
+
+    if (kada.vikendSamoHitno && d.getDay() === 0) {
+        return { tiho: true, razlog: 'vikend' };
+    }
+    if (!kada.tihoVrijemeOmoguceno) {
+        return { tiho: false, razlog: null };
+    }
+    const toMin = (hhmm) => {
+        const [h, m] = String(hhmm || '00:00').split(':').map((x) => parseInt(x, 10) || 0);
+        return h * 60 + m;
+    };
+    const curMin = d.getHours() * 60 + d.getMinutes();
+    const odMin = toMin(kada.tihoOd || '22:00');
+    const doMin = toMin(kada.tihoDo || '06:30');
+    const uOpsegu = odMin <= doMin
+        ? (curMin >= odMin && curMin < doMin)
+        : (curMin >= odMin || curMin < doMin);
+    return { tiho: uOpsegu, razlog: uOpsegu ? 'nocni_mir' : null };
+};
+
+export const trebaLiIsporuciNaKanal = (log, user, kanal, politikaOverride = null) => {
+    const pol = politikaOverride || getCachedPolitikaNotifikacija();
+    if (pol.globalnoOmoguceno === false) return false;
+
+    const kat = odrediKategorijuNotifikacije(log);
+    const praviloDogadjaja = pol.dogadjaji?.[kat] || { aktivno: true, zvonce: true, toast: true, zvuk: true, push: true };
+    if (praviloDogadjaja.aktivno === false) return false;
+
+    const userKanali = getKanaliKorisnika(user, pol);
+    const jeHitno =
+        log?.nivo_alarma === 'CRVENO' ||
+        praviloDogadjaja.nivo === 'CRVENO' ||
+        String(log?.akcija || '').includes('ODOBRENJE');
+
+    if (kanal === 'zvonce') {
+        return praviloDogadjaja.zvonce !== false && userKanali.zvonce !== false;
+    }
+
+    // Provjera tihog vremena za ometajuće kanale (toast, zvuk, push)
+    const tihoSt = daLiJeTrenutnoTihoVrijeme(pol);
+    if (tihoSt.tiho && !(jeHitno && pol.kada?.hitnoPremoscavaTihoVrijeme !== false)) {
+        if (kanal === 'zvuk' || kanal === 'pushDesktop' || kanal === 'pushMobile' || kanal === 'push') {
+            return false;
+        }
+    }
+
+    if (kanal === 'toast') return praviloDogadjaja.toast !== false && userKanali.toast !== false;
+    if (kanal === 'zvuk') return praviloDogadjaja.zvuk !== false && userKanali.zvuk !== false && pol.kako?.zvukStil !== 'off';
+    if (kanal === 'pushDesktop') return praviloDogadjaja.push !== false && userKanali.pushDesktop !== false;
+    if (kanal === 'pushMobile') return praviloDogadjaja.push !== false && userKanali.pushMobile !== false;
+    if (kanal === 'push') return praviloDogadjaja.push !== false && (userKanali.pushDesktop !== false || userKanali.pushMobile !== false);
+    return true;
+};
+
 export const getPodrazumijevanaPravilaZaKorisnika = (user) => {
     const isAdminOrSuper = user?.uloga === 'superadmin' || user?.uloga === 'admin';
     const dozvole = Array.isArray(user?.dozvole) ? user.dozvole : [];
+    const imaProizvodnju = dozvole.some((d) => ['Prijem trupaca', 'Prorez (Trupci)', 'Pilana (Izlaz)', 'Dorada (Ulaz/Izlaz)', 'Lager Paketa', 'Planiranje Proizvodnje'].includes(d));
     return {
         PONUDE_RABAT: isAdminOrSuper || dozvole.includes('Ponude'),
         PONUDE_ODOBRENJE: isAdminOrSuper || dozvole.includes('Ponude'),
-        REKLAMACIJE: isAdminOrSuper || dozvole.includes('Reklamacije i Povrati'),
-        HR_ODMOR: isAdminOrSuper || dozvole.includes('HR Dashboard'),
+        DOSPJELI_RACUNI: isAdminOrSuper || dozvole.includes('Računi') || dozvole.includes('Blagajna (Keš)'),
         BLAGAJNA_ALARM: isAdminOrSuper || dozvole.includes('Blagajna (Keš)'),
+        REKLAMACIJE: isAdminOrSuper || dozvole.includes('Reklamacije i Povrati'),
         OTPREMNICE_ALARM: isAdminOrSuper || dozvole.includes('Otpremnice i Izdatnice'),
-        PROIZVODNJA_LAGER: isAdminOrSuper || dozvole.some((d) => ['Prijem trupaca', 'Prorez (Trupci)', 'Pilana (Izlaz)', 'Dorada (Ulaz/Izlaz)', 'Lager Paketa', 'Planiranje Proizvodnje'].includes(d)),
+        PROIZVODNJA_LAGER: isAdminOrSuper || imaProizvodnju,
+        NISKE_ZALIHE: isAdminOrSuper || dozvole.includes('Lager Paketa') || dozvole.includes('Planiranje Proizvodnje'),
+        HR_ODMOR: isAdminOrSuper || dozvole.includes('HR Dashboard'),
         LICNE_PORUKE: true,
     };
 };
@@ -365,6 +574,8 @@ export const odrediKategorijuNotifikacije = (log) => {
     if (meta.kategorija) return meta.kategorija;
 
     const akc = String(log.akcija || '').toUpperCase();
+    if (akc.includes('DOSPJELI_RACUN')) return 'DOSPJELI_RACUNI';
+    if (akc.includes('NISKE_ZALIHE')) return 'NISKE_ZALIHE';
     if (akc.includes('RABAT')) return 'PONUDE_RABAT';
     if (akc.includes('TRAŽI_ODOBRENJE_PONUDE') || akc.includes('ALARM_PONUDE') || akc.includes('ODOBRENA_IZMJENA_PONUDE') || meta.approval_type === 'ODOBRENJE_PONUDE') {
         return 'PONUDE_ODOBRENJE';
@@ -373,9 +584,8 @@ export const odrediKategorijuNotifikacije = (log) => {
     if (akc.includes('ODMOR') || akc.includes('ODSUSTV') || akc.includes('RADNOG_VREMENA') || meta.approval_type === 'ZAHTJEV_ODMOR') {
         return 'HR_ODMOR';
     }
-    if (akc.includes('KASA') || akc.includes('BLAGAJN') || akc.includes('UPLAT') || akc.includes('DOSPJELI_RACUN')) return 'BLAGAJNA_ALARM';
+    if (akc.includes('KASA') || akc.includes('BLAGAJN') || akc.includes('UPLAT')) return 'BLAGAJNA_ALARM';
     if (akc.includes('OTPREM') || akc.includes('UTOVAR') || akc.includes('IZDATNIC')) return 'OTPREMNICE_ALARM';
-    if (akc.includes('NISKE_ZALIHE')) return 'PROIZVODNJA_LAGER';
 
     const moduli = odrediModuleNotifikacije(log);
     if (moduli.includes('reklamacije')) return 'REKLAMACIJE';
@@ -430,10 +640,15 @@ export const daLiJeLicnaNotifikacijaZaKorisnika = (log, user) => {
     return false;
 };
 
-export const daLiJeNotifikacijaZaKorisnika = (log, user, pravilaMapaOverride = null) => {
+export const daLiJeNotifikacijaZaKorisnika = (log, user, pravilaMapaOverride = null, politikaOverride = null) => {
     if (!log || !user || (!user.ime_prezime && !user.username)) return false;
+    const pol = politikaOverride || getCachedPolitikaNotifikacija();
+    if (pol?.globalnoOmoguceno === false) return false;
+
     const { meta } = parsirajMetapodatkeNotifikacije(log);
     const praviloKorisnika = getPraviloKorisnika(user, pravilaMapaOverride);
+    const kategorija = odrediKategorijuNotifikacije(log);
+    if (pol?.dogadjaji?.[kategorija]?.aktivno === false) return false;
 
     // 1. Lično adresirane notifikacije -> vidi ISKLJUČIVO taj korisnik (osim ako mu admin eksplicitno nije isključio LICNE_PORUKE)
     if (meta.target_user || meta.target_username) {
@@ -461,7 +676,6 @@ export const daLiJeNotifikacijaZaKorisnika = (log, user, pravilaMapaOverride = n
     // 4. MATRICA PRAVILA OBAVJEŠTENJA PO KORISNIKU (ima prioritet iznad dozvola modula!)
     // Ako je admin u matrici stavio kvačicu OFF -> korisnik NE vidi obavijest bez obzira što ima pristup modulu!
     // Ako je admin u matrici stavio kvačicu ON -> korisnik VIDI ovu kategoriju obavijesti!
-    const kategorija = odrediKategorijuNotifikacije(log);
     if (praviloKorisnika && typeof praviloKorisnika[kategorija] === 'boolean') {
         return praviloKorisnika[kategorija];
     }
@@ -674,13 +888,19 @@ export const ucitajNotifikacijeZaKorisnika = async (user, modulIme = null, { inc
 };
 
 export const posaljiNotifikaciju = async ({ korisnik, akcija, detalji, nivo_alarma = 'INFO', meta = null, pregledano = null }) => {
+    const pol = getCachedPolitikaNotifikacija();
     const imaTarget = Boolean(meta?.target_user || meta?.target_username);
-    const defaultPregledano = pregledano !== null ? Boolean(pregledano) : (nivo_alarma === 'INFO' && !imaTarget);
+    const tempLog = { korisnik, akcija, detalji: formatirajMetapodatkeNotifikacije(detalji, meta), nivo_alarma };
+    const kat = odrediKategorijuNotifikacije(tempLog);
+    const konfigNivo = pol?.dogadjaji?.[kat]?.nivo;
+    const finalNivo = (nivo_alarma === 'INFO' && !imaTarget) ? 'INFO' : (konfigNivo || nivo_alarma);
+
+    const defaultPregledano = pregledano !== null ? Boolean(pregledano) : (finalNivo === 'INFO' && !imaTarget);
     const payload = {
         korisnik: korisnik || 'Sistem',
         akcija,
-        detalji: formatirajMetapodatkeNotifikacije(detalji, meta),
-        nivo_alarma,
+        detalji: tempLog.detalji,
+        nivo_alarma: finalNivo,
         pregledano: defaultPregledano,
         vrijeme: new Date().toISOString(),
     };
