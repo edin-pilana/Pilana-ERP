@@ -111,8 +111,9 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
     const [radniSatiBaza, setRadniSatiBaza] = useState([]);
     const [radniciBaza, setRadniciBaza] = useState([]);
     const [rawRadniNaloziBaza, setRadniNaloziBaza] = useState([]);
-    const [ponudeBaza, setPonudeBaza] = useState([]);
-    const [racuniBaza, setRacuniBaza] = useState([]);
+    const [rawPonudeBaza, setPonudeBaza] = useState([]);
+    const [rawRacuniBaza, setRacuniBaza] = useState([]);
+    const [rawOtpremniceBaza, setOtpremniceBaza] = useState([]);
 
     const trupciBaza = useMemo(() => (ignorisiQaTest ? rawTrupciBaza.filter((x) => !jeQaTestniZapis(x)) : rawTrupciBaza), [rawTrupciBaza, ignorisiQaTest]);
     const prorezLogBaza = useMemo(() => (ignorisiQaTest ? rawProrezLogBaza.filter((x) => !jeQaTestniZapis(x)) : rawProrezLogBaza), [rawProrezLogBaza, ignorisiQaTest]);
@@ -120,6 +121,9 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
     const reklamacijeBaza = useMemo(() => (ignorisiQaTest ? rawReklamacijeBaza.filter((x) => !jeQaTestniZapis(x)) : rawReklamacijeBaza), [rawReklamacijeBaza, ignorisiQaTest]);
     const blagajnaBaza = useMemo(() => (ignorisiQaTest ? rawBlagajnaBaza.filter((x) => !jeQaTestniZapis(x)) : rawBlagajnaBaza), [rawBlagajnaBaza, ignorisiQaTest]);
     const radniNaloziBaza = useMemo(() => (ignorisiQaTest ? rawRadniNaloziBaza.filter((x) => !jeQaTestniZapis(x)) : rawRadniNaloziBaza), [rawRadniNaloziBaza, ignorisiQaTest]);
+    const ponudeBaza = useMemo(() => (ignorisiQaTest ? rawPonudeBaza.filter((x) => !jeQaTestniZapis(x)) : rawPonudeBaza), [rawPonudeBaza, ignorisiQaTest]);
+    const racuniBaza = useMemo(() => (ignorisiQaTest ? rawRacuniBaza.filter((x) => !jeQaTestniZapis(x)) : rawRacuniBaza), [rawRacuniBaza, ignorisiQaTest]);
+    const otpremniceBaza = useMemo(() => (ignorisiQaTest ? rawOtpremniceBaza.filter((x) => !jeQaTestniZapis(x)) : rawOtpremniceBaza), [rawOtpremniceBaza, ignorisiQaTest]);
     const brojSkrivenihQa = useMemo(() => {
         if (!ignorisiQaTest) return 0;
         return (rawPaketiBaza.length - paketiBaza.length) + (rawTrupciBaza.length - trupciBaza.length) + (rawReklamacijeBaza.length - reklamacijeBaza.length);
@@ -137,7 +141,7 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
     const ucitajPodatke = async () => {
         setLoading(true);
         try {
-            const [mRes, tRes, prRes, pkRes, dmRes, katRes, rekRes, blRes, rsRes, radRes, rnRes, ponRes, racRes] = await Promise.all([
+            const [mRes, tRes, prRes, pkRes, dmRes, katRes, rekRes, blRes, rsRes, radRes, rnRes, ponRes, racRes, otpRes] = await Promise.all([
                 supabase.from('masine').select('*').order('naziv'),
                 supabase.from('trupci').select('*'),
                 supabase.from('prorez_log').select('*'),
@@ -150,7 +154,8 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
                 supabase.from('radnici').select('id, ime_prezime, uloga, bruto_satnica, godisnji_ukupno, preostalo_godisnjeg'),
                 supabase.from('radni_nalozi').select('*').order('datum', { ascending: false }),
                 supabase.from('ponude').select('id, kupac_naziv, ukupno_sa_pdv, ukupno_bez_pdv, valuta, stavke_jsonb'),
-                supabase.from('racuni').select('id, broj_veze, kupac_naziv, ukupno_sa_pdv, ukupno_bez_pdv, valuta, status')
+                supabase.from('racuni').select('id, broj_veze, kupac_naziv, ukupno_sa_pdv, ukupno_bez_pdv, valuta, status'),
+                supabase.from('otpremnice').select('id, broj_veze, kupac_naziv, datum, status, stavke_jsonb')
             ]);
 
             setMasineBaza(mRes.data || []);
@@ -166,6 +171,7 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
             setRadniNaloziBaza(rnRes.data || []);
             setPonudeBaza(ponRes.data || []);
             setRacuniBaza(racRes.data || []);
+            setOtpremniceBaza(otpRes.data || []);
         } catch (e) {
             console.error("Greška pri učitavanju analitike:", e);
             toast.error("Greška pri učitavanju podataka analitike.");
@@ -317,7 +323,8 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
 
         // Zastoji i radni sati mašine
         const zastojiLista = dnevnikMasineBaza.filter(d => {
-            if (d.modul !== 'Prorez' && d.modul !== 'Pilana') return false;
+            const dm = String(d.modul || '').toLowerCase();
+            if (dm !== 'prorez' && dm !== 'pilana') return false;
             if (!uOpseguDatuma(d.datum, d.created_at)) return false;
             return daLiMasinaOdgovaraProrezu(d.masina, masinaFilter);
         });
@@ -452,7 +459,7 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
         const efikasnostProc = ukupnoUlazSirovineM3 > 0 ? ((izlazDoradaM3 / ukupnoUlazSirovineM3) * 100) : 0;
 
         const zastojiDorada = dnevnikMasineBaza.filter(d => {
-            if (d.modul !== 'Dorada') return false;
+            if (String(d.modul || '').toLowerCase() !== 'dorada') return false;
             if (!uOpseguDatuma(d.datum, d.created_at)) return false;
             if (masinaFilter !== 'SVE' && (d.masina || '').toUpperCase() !== masinaFilter.toUpperCase()) return false;
             return true;
@@ -480,7 +487,26 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
     // ========================================================================
     const analitikaUkupno = useMemo(() => {
         const ulazTrupacaM3 = analitikaProrez.izrezanoM3;
-        const proizvedenoUkupnoM3 = analitikaProrez.proizvedenoM3 + analitikaDorada.izlazGotovoM3;
+        // Čisti finalni izlaz fabrike (isključuje među-fazne poluproizvode POTROŠENO_U_DORADI i povratne -R pakete da se isto drvo ne zbraja višestruko kroz 5 faza!)
+        const finalniPaketiUPeriodu = paketiBaza.filter((p) => {
+            if (!uOpseguDatuma(p.datum_yyyy_mm || p.datum, p.created_at)) return false;
+            const st = String(p.status || '').toUpperCase().trim();
+            if (st === 'POTROŠENO_U_DORADI' || st === 'POVRAT_REKLAMACIJA') return false;
+            if (String(p.paket_id || '').toUpperCase().endsWith('-R')) return false;
+            return true;
+        });
+        const finalniIdsSet = new Set(finalniPaketiUPeriodu.map((p) => p.paket_id).filter(Boolean));
+        let djelimicnoOtpremljenoM3 = 0;
+        otpremniceBaza.forEach((o) => {
+            const ost = String(o.status || '').toUpperCase().trim();
+            if (ost === 'OBRISANO' || ost === 'STORNIRANO' || ost === 'KREIRANA') return;
+            (Array.isArray(o.stavke_jsonb) ? o.stavke_jsonb : []).forEach((st) => {
+                if (st?.tip_utovara === 'DJELIMICNO' && st?.lager_umanjen && st?.paket_id && finalniIdsSet.has(st.paket_id)) {
+                    djelimicnoOtpremljenoM3 += parseFloat(st.kolicina_obracun || 0) || 0;
+                }
+            });
+        });
+        const proizvedenoUkupnoM3 = finalniPaketiUPeriodu.reduce((s, p) => s + izracunajTacanVolumenStavkePaketa(p), 0) + djelimicnoOtpremljenoM3;
         const stvarniOtpadM3 = Math.max(0, ulazTrupacaM3 - analitikaProrez.proizvedenoM3) + analitikaDorada.stvarniKaloM3;
         const efikasnostFabrike = ulazTrupacaM3 > 0 ? ((analitikaProrez.proizvedenoM3 / ulazTrupacaM3) * 100) : 0;
 
@@ -501,17 +527,42 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
             efikasnostFabrike,
             kaloKrojenjaM3
         };
-    }, [analitikaProrez, analitikaDorada, trupciBaza, efektivniOd, efektivniDo]);
+    }, [analitikaProrez, analitikaDorada, paketiBaza, otpremniceBaza, trupciBaza, efektivniOd, efektivniDo]);
 
     // ========================================================================
     // 4. FINANSIJSKA ANALITIKA (TRŽIŠNA VRIJEDNOST - TROŠAK - REKLAMACIJE = PROFIT)
     // ========================================================================
     const analitikaFinansije = useMemo(() => {
-        const paketiUPeriodu = paketiBaza.filter(p => uOpseguDatuma(p.datum_yyyy_mm || p.datum, p.created_at));
+        // Isključi POTROŠENO_U_DORADI i POVRAT_REKLAMACIJA / -R da se 5-fazni BOM paketi ne vrednuju 5 puta!
+        const paketiUPeriodu = paketiBaza.filter((p) => {
+            if (!uOpseguDatuma(p.datum_yyyy_mm || p.datum, p.created_at)) return false;
+            const st = String(p.status || '').toUpperCase().trim();
+            if (st === 'POTROŠENO_U_DORADI' || st === 'POVRAT_REKLAMACIJA') return false;
+            if (String(p.paket_id || '').toUpperCase().endsWith('-R')) return false;
+            return true;
+        });
+
+        // Ako je dio paketa djelimično otpremljen (FIFO), uračunaj i taj već isporučeni dio u proizvedenu tržišnu vrijednost perioda
+        const djelimicnoPoPaketuMap = {};
+        const paketiIdsSet = new Set(paketiUPeriodu.map((p) => p.paket_id).filter(Boolean));
+        otpremniceBaza.forEach((o) => {
+            const ost = String(o.status || '').toUpperCase().trim();
+            if (ost === 'OBRISANO' || ost === 'STORNIRANO' || ost === 'KREIRANA') return;
+            (Array.isArray(o.stavke_jsonb) ? o.stavke_jsonb : []).forEach((st) => {
+                if (st?.tip_utovara === 'DJELIMICNO' && st?.lager_umanjen && st?.paket_id && paketiIdsSet.has(st.paket_id)) {
+                    djelimicnoPoPaketuMap[st.paket_id] = (djelimicnoPoPaketuMap[st.paket_id] || 0) + (parseFloat(st.kolicina_obracun || 0) || 0);
+                }
+            });
+        });
 
         let trzisnaVrijednostKM = 0;
+        const obradjeniDjelimicni = new Set();
         paketiUPeriodu.forEach(p => {
-            const m3 = izracunajTacanVolumenStavkePaketa(p);
+            let m3 = izracunajTacanVolumenStavkePaketa(p);
+            if (p.paket_id && djelimicnoPoPaketuMap[p.paket_id] && !obradjeniDjelimicni.has(p.paket_id)) {
+                m3 += djelimicnoPoPaketuMap[p.paket_id];
+                obradjeniDjelimicni.add(p.paket_id);
+            }
             const deb = parseFloat(p.debljina || 0);
             const sir = parseFloat(p.sirina || 0);
             const duz = parseFloat(p.duzina || 0);
@@ -583,7 +634,7 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
             gubitakReklamacijeKM: rekZaokruzeno,
             cistiProfitKM
         };
-    }, [paketiBaza, katalogBaza, prorezLogBaza, trupciBaza, blagajnaBaza, reklamacijeBaza, efektivniOd, efektivniDo]);
+    }, [paketiBaza, otpremniceBaza, katalogBaza, prorezLogBaza, trupciBaza, blagajnaBaza, reklamacijeBaza, efektivniOd, efektivniDo]);
 
     // =========================================================================
     // 5. JOB COSTING — PROFIT PO RADNOM NALOGU (RN)
@@ -594,44 +645,97 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
         const satnice = radniciBaza.map((r) => parseFloat(r.bruto_satnica || 0)).filter((v) => v > 0);
         const prosjecnaSatnicaKM = satnice.length > 0 ? satnice.reduce((s, v) => s + v, 0) / satnice.length : 12;
 
+        const izracunajKataloskuCijenuPoM3 = (kat, deb, sir, duz) => {
+            let cijenaPoM3 = parseFloat(kat?.cijena || 580);
+            const katJm = String(kat?.default_jedinica || 'm3').toLowerCase();
+            if (kat && katJm !== 'm3' && deb > 0 && sir > 0 && duz > 0) {
+                const vol1Kom = (deb / 100) * (sir / 100) * (duz / 100);
+                if (katJm === 'kom' && vol1Kom > 0) cijenaPoM3 = cijenaPoM3 / vol1Kom;
+                else if (katJm === 'm1' && (duz / 100) > 0 && vol1Kom > 0) cijenaPoM3 = (cijenaPoM3 * (duz / 100)) / vol1Kom;
+                else if (katJm === 'm2' && ((sir / 100) * (duz / 100)) > 0 && vol1Kom > 0) cijenaPoM3 = (cijenaPoM3 * (sir / 100) * (duz / 100)) / vol1Kom;
+            }
+            return cijenaPoM3;
+        };
+
         const naloziUPeriodu = radniNaloziBaza.filter((rn) => uOpseguDatuma(rn.datum, rn.created_at));
 
         const redovi = naloziUPeriodu.map((rn) => {
-            const vezaniPaketi = paketiBaza.filter((p) => p.rn_id === rn.id || p.broj_veze === rn.id);
-            const proizvedenoM3 = vezaniPaketi.reduce((s, p) => s + izracunajTacanVolumenStavkePaketa(p), 0);
+            const sviPaketiNaloga = paketiBaza.filter((p) => p.rn_id === rn.id || p.broj_veze === rn.id || p.radni_nalog === rn.id);
+            // Za finalni volumen i prihod uzimamo SAMO finalne pakete (bez POTROŠENO_U_DORADI među-faza i bez -R duplikata reklamacije!)
+            const finalniPaketiNaloga = sviPaketiNaloga.filter((p) => {
+                const st = String(p.status || '').toUpperCase().trim();
+                if (st === 'POTROŠENO_U_DORADI' || st === 'POVRAT_REKLAMACIJA') return false;
+                if (String(p.paket_id || '').toUpperCase().endsWith('-R')) return false;
+                return true;
+            });
+
+            const ponudaId = rn.broj_ponude || rn.ponuda_id || null;
+            const vezanaPonuda = ponudaId ? ponudeMap.get(ponudaId) : null;
+
+            // Poveži cijeli proceduralni lanac: Ponuda -> Radni Nalog -> Otpremnica -> Račun!
+            const vezaneOtpremnice = otpremniceBaza.filter((o) => {
+                const ost = String(o.status || '').toUpperCase().trim();
+                if (ost === 'OBRISANO' || ost === 'STORNIRANO') return false;
+                return o.broj_veze === rn.id || (ponudaId && o.broj_veze === ponudaId);
+            });
+            const vezaneOtpIds = new Set(vezaneOtpremnice.map((o) => o.id).filter(Boolean));
+
+            // Dodaj djelimično otpremljenu kubikažu nazad u proizvedenoM3 naloga (jer je FIFO otprema umanjila komade na paketu na lageru)
+            const finalniPaketIdsSet = new Set(finalniPaketiNaloga.map((p) => p.paket_id).filter(Boolean));
+            let djelimicnoIspM3 = 0;
+            vezaneOtpremnice.forEach((o) => {
+                if (String(o.status || '').toUpperCase().trim() === 'KREIRANA') return;
+                (Array.isArray(o.stavke_jsonb) ? o.stavke_jsonb : []).forEach((st) => {
+                    if (st?.tip_utovara === 'DJELIMICNO' && st?.lager_umanjen && st?.paket_id && finalniPaketIdsSet.has(st.paket_id)) {
+                        djelimicnoIspM3 += parseFloat(st.kolicina_obracun || 0) || 0;
+                    }
+                });
+            });
+
+            const proizvedenoM3 = finalniPaketiNaloga.reduce((s, p) => s + izracunajTacanVolumenStavkePaketa(p), 0) + djelimicnoIspM3;
+
+            const vezaniRacuni = racuniBaza.filter((r) => {
+                const rst = String(r.status || '').toUpperCase().trim();
+                if (rst === 'STORNIRANO' || rst === 'OBRISANO') return false;
+                return r.broj_veze === rn.id || (ponudaId && r.broj_veze === ponudaId) || (r.broj_veze && vezaneOtpIds.has(r.broj_veze));
+            });
 
             let prihodKM = 0;
             let izvorPrihoda = 'Katalog';
-            const vezanaPonuda = rn.ponuda_id ? ponudeMap.get(rn.ponuda_id) : null;
-            const vezaniRacun = racuniBaza.find((r) => r.broj_veze === rn.id || (rn.ponuda_id && r.broj_veze === rn.ponuda_id));
 
-            if (vezaniRacun && parseFloat(vezaniRacun.ukupno_bez_pdv || vezaniRacun.ukupno_sa_pdv || 0) > 0) {
-                const raw = parseFloat(vezaniRacun.ukupno_bez_pdv || vezaniRacun.ukupno_sa_pdv || 0);
-                prihodKM = String(vezaniRacun.valuta || 'KM').toUpperCase() === 'EUR' ? raw * 1.95583 : raw;
-                izvorPrihoda = `Račun ${vezaniRacun.id}`;
+            if (vezaniRacuni.length > 0) {
+                prihodKM = vezaniRacuni.reduce((sum, r) => {
+                    const raw = parseFloat(r.ukupno_bez_pdv || r.ukupno_sa_pdv || 0);
+                    return sum + (String(r.valuta || 'KM').toUpperCase() === 'EUR' ? raw * 1.95583 : raw);
+                }, 0);
+                izvorPrihoda = vezaniRacuni.length === 1 ? `Račun ${vezaniRacuni[0].id}` : `Računi (${vezaniRacuni.length})`;
             } else if (vezanaPonuda && parseFloat(vezanaPonuda.ukupno_bez_pdv || vezanaPonuda.ukupno_sa_pdv || 0) > 0) {
                 const raw = parseFloat(vezanaPonuda.ukupno_bez_pdv || vezanaPonuda.ukupno_sa_pdv || 0);
                 prihodKM = String(vezanaPonuda.valuta || 'KM').toUpperCase() === 'EUR' ? raw * 1.95583 : raw;
                 izvorPrihoda = `Ponuda ${vezanaPonuda.id}`;
             } else {
-                vezaniPaketi.forEach((p) => {
+                finalniPaketiNaloga.forEach((p) => {
                     const m3 = izracunajTacanVolumenStavkePaketa(p);
-                    const kat = katalogBaza.find((k) => k.naziv === p.naziv_proizvoda || k.sifra === p.naziv_proizvoda);
-                    const cijena = parseFloat(kat?.cijena || 580);
-                    prihodKM += m3 * cijena;
+                    const deb = parseFloat(p.debljina || 0);
+                    const sir = parseFloat(p.sirina || 0);
+                    const duz = parseFloat(p.duzina || 0);
+                    const kat = katalogBaza.find((k) => k.sifra === p.sifra_proizvoda || k.naziv === p.naziv_proizvoda || k.sifra === p.naziv_proizvoda);
+                    prihodKM += m3 * izracunajKataloskuCijenuPoM3(kat, deb, sir, duz);
                 });
                 if (prihodKM === 0 && Array.isArray(rn.stavke_jsonb)) {
                     rn.stavke_jsonb.forEach((st) => {
                         const kat = katalogBaza.find((k) => k.sifra === st.sifra || k.naziv === st.naziv);
                         const kol = parseFloat(st.kolicina_obracun || st.kolicina || 0);
-                        prihodKM += kol * parseFloat(kat?.cijena || 580);
+                        const cijenaSt = parseFloat(st.fiksna_cijena || st.cijena_baza || kat?.cijena || 580);
+                        prihodKM += kol * cijenaSt;
                     });
                     if (prihodKM > 0) izvorPrihoda = 'Plan RN';
                 }
             }
 
+            // Za sirovinu (ulaz_trupci_ids) i ukupan rad kroz faze gledamo SVE pakete naloga (uključujući Fazu 1 na Pilani koja je kasnije POTROŠENO_U_DORADI!)
             const trupciIds = new Set();
-            vezaniPaketi.forEach((p) => {
+            sviPaketiNaloga.forEach((p) => {
                 if (Array.isArray(p.ulaz_trupci_ids)) p.ulaz_trupci_ids.forEach((tid) => trupciIds.add(tid));
             });
 
@@ -644,12 +748,14 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
                     else trosakSirovineKM += (parseFloat(tr?.kontrolna_zapremina || tr?.zapremina || 0) * 185);
                 });
             } else if (proizvedenoM3 > 0) {
-                trosakSirovineKM = (proizvedenoM3 / 0.62) * 185;
+                trosakSirovineKM = (proizvedenoM3 / 0.68) * 185;
             }
 
-            const trosakRadaKM = proizvedenoM3 > 0 ? proizvedenoM3 * 1.6 * prosjecnaSatnicaKM : 0;
+            const brojFazaPaketa = sviPaketiNaloga.filter((p) => String(p.status || '').toUpperCase() === 'POTROŠENO_U_DORADI').length;
+            const fazniMultiplikatorRada = brojFazaPaketa > 0 ? (1 + Math.min(4, brojFazaPaketa) * 0.35) : 1;
+            const trosakRadaKM = proizvedenoM3 > 0 ? proizvedenoM3 * 1.6 * prosjecnaSatnicaKM * fazniMultiplikatorRada : 0;
 
-            const paketIdsSet = new Set(vezaniPaketi.map((p) => p.paket_id));
+            const paketIdsSet = new Set(sviPaketiNaloga.map((p) => p.paket_id));
             let trosakReklamacijaKM = 0;
             reklamacijeBaza
                 .filter((r) => r.status === 'ODOBRENO' && paketIdsSet.has(r.paket_id))
@@ -704,7 +810,7 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
             prosjecnaMarza: parseFloat(prosjecnaMarza.toFixed(1)),
             chartData,
         };
-    }, [radniNaloziBaza, paketiBaza, ponudeBaza, racuniBaza, trupciBaza, katalogBaza, radniciBaza, reklamacijeBaza, efektivniOd, efektivniDo]);
+    }, [radniNaloziBaza, paketiBaza, otpremniceBaza, ponudeBaza, racuniBaza, trupciBaza, katalogBaza, radniciBaza, reklamacijeBaza, efektivniOd, efektivniDo]);
 
     const stampajIzvjestaj = () => {
         const periodTekst = `${formatDatumBHS(efektivniOd)} - ${formatDatumBHS(efektivniDo)}`;

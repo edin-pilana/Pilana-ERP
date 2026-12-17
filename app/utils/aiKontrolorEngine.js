@@ -589,10 +589,32 @@ export function izgradiErpSnimak(baza, { bezQaTesta = true } = {}) {
 
     const profitPoNalogu = nalozi.map((n) => {
         const rnId = String(n.id || '').trim();
-        const pkN = paketi.filter((p) => String(p.broj_veze || '').trim() === rnId);
-        const proizM3 = pkN.reduce((s, p) => s + (parseFloat(p.kolicina_final || 0) || 0), 0);
-        const pon = ponude.find((po) => po.id === n.ponuda_id || String(po.id || '') === String(n.broj_ponude || ''));
-        const racN = racuni.filter((r) => String(r.radni_nalog_id || '') === rnId || String(r.broj_veze || '') === rnId || String(r.napomena || '').includes(rnId));
+        const ponId = String(n.broj_ponude || n.ponuda_id || '').trim();
+        const sviPkN = paketi.filter((p) => String(p.broj_veze || p.rn_id || '').trim() === rnId);
+        const pkN = sviPkN.filter((p) => {
+            const st = String(p.status || '').toUpperCase().trim();
+            if (st === 'POTROŠENO_U_DORADI' || st === 'POVRAT_REKLAMACIJA') return false;
+            if (String(p.paket_id || '').toUpperCase().endsWith('-R')) return false;
+            return true;
+        });
+        const otpN = otpremnice.filter((o) => String(o.broj_veze || '').trim() === rnId || (ponId && String(o.broj_veze || '').trim() === ponId));
+        const otpIds = new Set(otpN.map((o) => String(o.id || '').trim()).filter(Boolean));
+        const pkIdsSet = new Set(pkN.map((p) => p.paket_id).filter(Boolean));
+        let djelIspM3 = 0;
+        otpN.forEach((o) => {
+            if (String(o.status || '').toUpperCase().trim() === 'KREIRANA') return;
+            (Array.isArray(o.stavke_jsonb) ? o.stavke_jsonb : []).forEach((st) => {
+                if (st?.tip_utovara === 'DJELIMICNO' && st?.lager_umanjen && st?.paket_id && pkIdsSet.has(st.paket_id)) {
+                    djelIspM3 += parseFloat(st.kolicina_obracun || 0) || 0;
+                }
+            });
+        });
+        const proizM3 = pkN.reduce((s, p) => s + (parseFloat(p.kolicina_final || 0) || 0), 0) + djelIspM3;
+        const pon = ponude.find((po) => String(po.id || '').trim() === ponId);
+        const racN = racuni.filter((r) => {
+            const bv = String(r.broj_veze || '').trim();
+            return String(r.radni_nalog_id || '') === rnId || bv === rnId || (ponId && bv === ponId) || (bv && otpIds.has(bv)) || String(r.napomena || '').includes(rnId);
+        });
         let prihodKM = racN.reduce((s, r) => s + kmVal(r), 0);
         if (prihodKM <= 0 && pon) prihodKM = kmVal(pon);
         if (prihodKM <= 0 && proizM3 > 0) prihodKM = proizM3 * prosjecnaCijenaArtiklaM3;
