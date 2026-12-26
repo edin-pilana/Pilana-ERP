@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, LabelList } from 'recharts';
 
 export default function PilanaIzvjestaj({ data, datum, lokacija, smjena }) {
   const tamnoPlava = "#25254A";
@@ -210,7 +210,7 @@ export default function PilanaIzvjestaj({ data, datum, lokacija, smjena }) {
               <h4 className="text-[9px] font-bold mb-1 text-center">Iskorištenost iz trupca (%)</h4>
               <div style={{ width: '100%', height: '140px' }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <PieChart><Pie data={yieldPieData} innerRadius={30} outerRadius={50} dataKey="value" stroke="#fff" strokeWidth={2} isAnimationActive={false}>{yieldPieData.map((entry, index) => (<Cell key={`cell-${index}`} fill={entry.isWaste ? sivaOtpad : PALETA[index % PALETA.length]} />))}</Pie><Tooltip formatter={(value) => `${value} m³`} /><Legend content={renderCustomLegend} /></PieChart>
+                  <PieChart><Pie data={yieldPieData} innerRadius={26} outerRadius={44} dataKey="value" stroke="#fff" strokeWidth={2} isAnimationActive={false} label={({ value, percent }) => percent >= 0.06 ? `${Number(value).toFixed(1)} m³` : ''} labelLine={false}>{yieldPieData.map((entry, index) => (<Cell key={`cell-${index}`} fill={entry.isWaste ? sivaOtpad : PALETA[index % PALETA.length]} />))}</Pie><Tooltip formatter={(value) => `${value} m³`} /><Legend content={renderCustomLegend} /></PieChart>
                 </ResponsiveContainer>
               </div>
             </div>
@@ -218,7 +218,7 @@ export default function PilanaIzvjestaj({ data, datum, lokacija, smjena }) {
               <h4 className="text-[9px] font-bold mb-1 text-center">Učešće proizvoda u prorezu (%)</h4>
               <div style={{ width: '100%', height: '140px' }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <PieChart><Pie data={mixPieData} outerRadius={50} dataKey="value" stroke="#fff" strokeWidth={2} isAnimationActive={false}>{mixPieData.map((entry, index) => (<Cell key={`cell-${index}`} fill={PALETA[index % PALETA.length]} />))}</Pie><Tooltip formatter={(value) => `${value} m³`} /><Legend content={renderCustomLegend} /></PieChart>
+                  <PieChart><Pie data={mixPieData} outerRadius={44} dataKey="value" stroke="#fff" strokeWidth={2} isAnimationActive={false} label={({ value, percent }) => percent >= 0.08 ? `${Number(value).toFixed(1)} m³` : ''} labelLine={false}>{mixPieData.map((entry, index) => (<Cell key={`cell-${index}`} fill={PALETA[index % PALETA.length]} />))}</Pie><Tooltip formatter={(value) => `${value} m³`} /><Legend content={renderCustomLegend} /></PieChart>
                 </ResponsiveContainer>
               </div>
             </div>
@@ -226,14 +226,18 @@ export default function PilanaIzvjestaj({ data, datum, lokacija, smjena }) {
               <h4 className="text-[9px] font-bold mb-1 text-center">Prosječni dnevni učinak po mjesecima (m³)</h4>
               <div style={{ width: '100%', height: '140px' }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.trend_godisnji} margin={{ top: 5, right: 0, left: -25, bottom: 0 }}>
+                  <BarChart data={data.trend_godisnji} margin={{ top: 14, right: 2, left: -25, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} />
                     <XAxis dataKey="name" fontSize={7} tickLine={false} axisLine={false} interval={1} />
                     <YAxis fontSize={8} tickLine={false} axisLine={false} />
                     <Tooltip formatter={(value) => `${value} m³`} />
                     <Legend wrapperStyle={{ fontSize: '8px' }} />
-                    <Bar dataKey="Pilana" name="Prosjek Pilane" fill={tamnoPlava} radius={[2, 2, 0, 0]} isAnimationActive={false} />
-                    <Bar dataKey="Brentista" name={`${data.glavni_brentista || 'Brentista'} (Prosjek)`} fill={limetaZelena} radius={[2, 2, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="Pilana" name="Prosjek Pilane" fill={tamnoPlava} radius={[2, 2, 0, 0]} isAnimationActive={false}>
+                      <LabelList dataKey="Pilana" position="top" fontSize={6.5} fill="#0f172a" formatter={(v) => Number(v) > 0 ? Number(v).toFixed(1) : ''} />
+                    </Bar>
+                    <Bar dataKey="Brentista" name={`${data.glavni_brentista || 'Brentista'} (Prosjek)`} fill={limetaZelena} radius={[2, 2, 0, 0]} isAnimationActive={false}>
+                      <LabelList dataKey="Brentista" position="top" fontSize={6.5} fill="#0f172a" formatter={(v) => Number(v) > 0 ? Number(v).toFixed(1) : ''} />
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>

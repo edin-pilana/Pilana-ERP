@@ -245,13 +245,25 @@ export default function SmartChart({
         hiddenCategories: [],
         topN: 0, // 0 = Sve
         sort: 'default', // 'default' | 'desc' | 'asc'
-        showValues: false,
+        showValues: true,
+        valuesV2: true,
         showLegend: true,
     }), [defaultType, normalizedSeries]);
 
+    const mergeSavedCfg = (saved) => {
+        if (!saved) return defaultCfg;
+        const merged = { ...defaultCfg, ...saved };
+        // Stari spremljeni config nije imao valuesV2 -> podrazumijevano uključi prikaz količina na grafikonima
+        if (saved.valuesV2 !== true) {
+            merged.showValues = true;
+            merged.valuesV2 = true;
+        }
+        return merged;
+    };
+
     const [cfg, setCfg] = useState(() => {
         const saved = chartId ? readAllLocalPrefs()[chartId] : null;
-        return saved ? { ...defaultCfg, ...saved } : defaultCfg;
+        return mergeSavedCfg(saved);
     });
     const [showDataMenu, setShowDataMenu] = useState(false);
     const [isExpanded, setIsExpanded] = useState(false);
@@ -266,9 +278,9 @@ export default function SmartChart({
         const onSync = (ev) => {
             const d = ev?.detail;
             if (d?.chartId === chartId && d?.config) {
-                setCfg({ ...defaultCfg, ...d.config });
+                setCfg(mergeSavedCfg(d.config));
             } else if (d?.all?.[chartId]) {
-                setCfg({ ...defaultCfg, ...d.all[chartId] });
+                setCfg(mergeSavedCfg(d.all[chartId]));
             }
         };
         window.addEventListener('smartchart_updated', onSync);
@@ -286,7 +298,7 @@ export default function SmartChart({
 
     const updateCfg = (patch) => {
         setCfg((prev) => {
-            const next = { ...prev, ...patch };
+            const next = { ...prev, ...patch, valuesV2: true };
             if (chartId) writePref(chartId, next);
             return next;
         });
@@ -345,8 +357,14 @@ export default function SmartChart({
     };
 
     const axisStroke = printMode ? '#475569' : '#94a3b8';
+    const valueLabelFill = printMode ? '#0f172a' : '#e2e8f0';
     const gridStroke = printMode ? '#cbd5e1' : '#334155';
     const fontSize = printMode ? 8 : 10;
+    const fmtValLabel = (v, sUnit = '') => {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n === 0) return '';
+        return formatBroj(n, sUnit);
+    };
 
     const renderDefs = () => (
         <defs>
@@ -396,8 +414,28 @@ export default function SmartChart({
                 const pieData = allZero
                     ? [{ name: 'Nema prometa u periodu', value: 1, fill: printMode ? '#cbd5e1' : '#334155', raw: null }]
                     : rawPieData;
-                const outerR = printMode ? Math.min(chartW, chartH) * 0.34 : '82%';
-                const innerR = type === 'donut' ? (printMode ? Math.min(chartW, chartH) * 0.19 : '54%') : 0;
+                const outerR = printMode ? Math.min(chartW, chartH) * 0.31 : (cfg.showValues ? '68%' : '82%');
+                const innerR = type === 'donut' ? (printMode ? Math.min(chartW, chartH) * 0.17 : (cfg.showValues ? '44%' : '54%')) : 0;
+                const renderPieLabel = ({ name, value, percent, cx, cy, midAngle, outerRadius }) => {
+                    if (!cfg.showValues || allZero || percent < 0.05) return null;
+                    const RADIAN = Math.PI / 180;
+                    const radius = Number(outerRadius || 60) + (printMode ? 11 : 14);
+                    const x = cx + radius * Math.cos(-midAngle * RADIAN);
+                    const y = cy + radius * Math.sin(-midAngle * RADIAN);
+                    return (
+                        <text
+                            x={x}
+                            y={y}
+                            fill={valueLabelFill}
+                            textAnchor={x > cx ? 'start' : 'end'}
+                            dominantBaseline="central"
+                            fontSize={printMode ? 7.5 : 9.5}
+                            fontWeight="800"
+                        >
+                            {`${formatBroj(value, primarySeries.unit)} (${(percent * 100).toFixed(0)}%)`}
+                        </text>
+                    );
+                };
 
                 return (
                     <PieChart {...sizeProps}>
@@ -413,6 +451,8 @@ export default function SmartChart({
                             stroke={printMode ? '#ffffff' : 'rgba(15,23,42,0.5)'}
                             strokeWidth={2}
                             isAnimationActive={anim}
+                            label={cfg.showValues && !allZero ? renderPieLabel : false}
+                            labelLine={cfg.showValues && !allZero ? { stroke: axisStroke, strokeWidth: 1 } : false}
                             onClick={(d) => !allZero && onItemClick && onItemClick(d?.raw || d)}
                         >
                             {pieData.map((entry, idx) => (
@@ -429,7 +469,7 @@ export default function SmartChart({
                                                 <text x={cx} y={cy - 8} textAnchor="middle" dominantBaseline="central" fill={printMode ? '#475569' : '#94a3b8'} fontSize={printMode ? 8 : 10} fontWeight="800">
                                                     UKUPNO
                                                 </text>
-                                                <text x={cx} y={cy + 10} textAnchor="middle" dominantBaseline="central" fill={printMode ? '#0f172a' : '#3b82f6'} fontSize={printMode ? 11 : 14} fontWeight="900">
+                                                <text x={cx} y={cy + 10} textAnchor="middle" dominantBaseline="central" fill={printMode ? '#0f172a' : '#3b82f6'} fontSize={printMode ? 11 : 13} fontWeight="900">
                                                     {formatBroj(totalSum, primarySeries.unit)}
                                                 </text>
                                             </g>
@@ -442,6 +482,12 @@ export default function SmartChart({
                         {(cfg.showLegend || printMode) && (
                             <Legend
                                 wrapperStyle={{ fontSize: printMode ? '8px' : '10px', fontWeight: 'bold', color: printMode ? '#0f172a' : '#94a3b8' }}
+                                formatter={(value, entry) => {
+                                    const val = entry?.payload?.value;
+                                    if (allZero || !Number.isFinite(Number(val))) return value;
+                                    const pct = totalSum > 0 ? ` (${((Number(val) / totalSum) * 100).toFixed(0)}%)` : '';
+                                    return `${value}: ${formatBroj(val, primarySeries.unit)}${pct}`;
+                                }}
                             />
                         )}
                     </PieChart>
@@ -450,7 +496,7 @@ export default function SmartChart({
 
             if (type === 'hbar') {
                 return (
-                    <BarChart {...sizeProps} data={processedData} layout="vertical" margin={{ top: 6, right: 24, left: 10, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
+                    <BarChart {...sizeProps} data={processedData} layout="vertical" margin={{ top: 6, right: cfg.showValues ? 64 : 24, left: 10, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
                         {renderDefs()}
                         <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={gridStroke} opacity={printMode ? 0.6 : 0.28} />
                         <XAxis type="number" stroke={axisStroke} fontSize={fontSize} tickLine={false} axisLine={false} tickFormatter={(v) => formatBroj(v)} />
@@ -460,7 +506,7 @@ export default function SmartChart({
                         {activeSeriesList.map((s, idx) => (
                             <Bar key={s.key} dataKey={s.key} name={s.name} fill={colorMap ? s.color : `url(#hgrad_${uid}_${idx})`} radius={[0, 8, 8, 0]} barSize={activeSeriesList.length > 1 ? 14 : 20} isAnimationActive={anim}>
                                 {colorMap && processedData.map((row, rIdx) => <Cell key={`c-${rIdx}`} fill={getItemColor(row, rIdx, s.color)} />)}
-                                {cfg.showValues && <LabelList dataKey={s.key} position="right" fill={axisStroke} fontSize={9} formatter={(v) => formatBroj(v)} />}
+                                {cfg.showValues && <LabelList dataKey={s.key} position="right" fill={valueLabelFill} fontSize={printMode ? 7 : 9} fontWeight="bold" formatter={(v) => fmtValLabel(v, activeSeriesList.length === 1 ? s.unit : '')} />}
                             </Bar>
                         ))}
                     </BarChart>
@@ -468,8 +514,9 @@ export default function SmartChart({
             }
 
             if (type === 'area') {
+                const showPointLabels = cfg.showValues && processedData.length <= 16;
                 return (
-                    <AreaChart {...sizeProps} data={processedData} margin={{ top: 10, right: 12, left: -12, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
+                    <AreaChart {...sizeProps} data={processedData} margin={{ top: showPointLabels ? 22 : 10, right: 16, left: -12, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
                         {renderDefs()}
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} opacity={printMode ? 0.6 : 0.28} />
                         <XAxis dataKey={xKey} stroke={axisStroke} fontSize={fontSize} tickLine={false} axisLine={false} />
@@ -487,15 +534,18 @@ export default function SmartChart({
                                 fill={`url(#area_${uid}_${idx})`}
                                 activeDot={{ r: 5, strokeWidth: 2, stroke: '#fff' }}
                                 isAnimationActive={anim}
-                            />
+                            >
+                                {showPointLabels && <LabelList dataKey={s.key} position="top" offset={6} fill={valueLabelFill} fontSize={printMode ? 7 : 9} fontWeight="bold" formatter={(v) => fmtValLabel(v, activeSeriesList.length === 1 ? s.unit : '')} />}
+                            </Area>
                         ))}
                     </AreaChart>
                 );
             }
 
             if (type === 'line') {
+                const showPointLabels = cfg.showValues && processedData.length <= 16;
                 return (
-                    <LineChart {...sizeProps} data={processedData} margin={{ top: 10, right: 12, left: -12, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
+                    <LineChart {...sizeProps} data={processedData} margin={{ top: showPointLabels ? 22 : 10, right: 16, left: -12, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} opacity={printMode ? 0.6 : 0.28} />
                         <XAxis dataKey={xKey} stroke={axisStroke} fontSize={fontSize} tickLine={false} axisLine={false} />
                         <YAxis stroke={axisStroke} fontSize={fontSize} tickLine={false} axisLine={false} tickFormatter={(v) => formatBroj(v)} />
@@ -512,7 +562,9 @@ export default function SmartChart({
                                 dot={{ r: 3.5, fill: s.color, strokeWidth: 1.5, stroke: '#fff' }}
                                 activeDot={{ r: 6 }}
                                 isAnimationActive={anim}
-                            />
+                            >
+                                {showPointLabels && <LabelList dataKey={s.key} position="top" offset={7} fill={valueLabelFill} fontSize={printMode ? 7 : 9} fontWeight="bold" formatter={(v) => fmtValLabel(v, activeSeriesList.length === 1 ? s.unit : '')} />}
+                            </Line>
                         ))}
                     </LineChart>
                 );
@@ -520,7 +572,7 @@ export default function SmartChart({
 
             if (type === 'composed') {
                 return (
-                    <ComposedChart {...sizeProps} data={processedData} margin={{ top: 10, right: 12, left: -12, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
+                    <ComposedChart {...sizeProps} data={processedData} margin={{ top: cfg.showValues ? 22 : 10, right: 14, left: -12, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
                         {renderDefs()}
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} opacity={printMode ? 0.6 : 0.28} />
                         <XAxis dataKey={xKey} stroke={axisStroke} fontSize={fontSize} tickLine={false} axisLine={false} />
@@ -529,6 +581,7 @@ export default function SmartChart({
                         {cfg.showLegend && <Legend wrapperStyle={{ fontSize: '10px', fontWeight: 'bold' }} />}
                         <Bar dataKey={primarySeries.key} name={primarySeries.name} fill={`url(#grad_${uid}_0)`} radius={[8, 8, 0, 0]} maxBarSize={38} isAnimationActive={anim}>
                             {colorMap && processedData.map((row, rIdx) => <Cell key={`c-${rIdx}`} fill={getItemColor(row, rIdx, primarySeries.color)} />)}
+                            {cfg.showValues && <LabelList dataKey={primarySeries.key} position="top" offset={5} fill={valueLabelFill} fontSize={printMode ? 7 : 9} fontWeight="bold" formatter={(v) => fmtValLabel(v, primarySeries.unit)} />}
                         </Bar>
                         {activeSeriesList.length > 1 ? (
                             activeSeriesList.slice(1).map((s) => (
@@ -543,17 +596,17 @@ export default function SmartChart({
 
             // Default: 'bar'
             return (
-                <BarChart {...sizeProps} data={processedData} margin={{ top: 12, right: 12, left: -12, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
+                <BarChart {...sizeProps} data={processedData} margin={{ top: cfg.showValues ? 22 : 12, right: 12, left: -12, bottom: 4 }} onClick={(d) => onItemClick && d?.activePayload?.[0] && onItemClick(d.activePayload[0].payload)}>
                     {renderDefs()}
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} opacity={printMode ? 0.6 : 0.28} />
                     <XAxis dataKey={xKey} stroke={axisStroke} fontSize={fontSize} tickLine={false} axisLine={false} />
-                    <YAxis stroke={axisStroke} fontSize={fontSize} tickLine={false} axisLine={false} />
+                    <YAxis stroke={axisStroke} fontSize={fontSize} tickLine={false} axisLine={false} tickFormatter={(v) => formatBroj(v)} />
                     {!printMode && <Tooltip content={<GlassTooltip unit={unit} totalSum={totalSum} />} cursor={{ fill: 'rgba(148,163,184,0.08)' }} />}
                     {cfg.showLegend && activeSeriesList.length > 1 && <Legend wrapperStyle={{ fontSize: '10px', fontWeight: 'bold' }} />}
                     {activeSeriesList.map((s, idx) => (
                         <Bar key={s.key} dataKey={s.key} name={s.name} fill={colorMap ? s.color : `url(#grad_${uid}_${idx})`} radius={[8, 8, 0, 0]} maxBarSize={42} isAnimationActive={anim}>
                             {colorMap && processedData.map((row, rIdx) => <Cell key={`c-${rIdx}`} fill={getItemColor(row, rIdx, s.color)} />)}
-                            {cfg.showValues && <LabelList dataKey={s.key} position="top" fill={axisStroke} fontSize={9} formatter={(v) => formatBroj(v)} />}
+                            {cfg.showValues && <LabelList dataKey={s.key} position="top" offset={5} fill={valueLabelFill} fontSize={printMode ? 7 : 9} fontWeight="bold" formatter={(v) => fmtValLabel(v, activeSeriesList.length === 1 ? s.unit : '')} />}
                         </Bar>
                     ))}
                 </BarChart>
@@ -666,6 +719,21 @@ export default function SmartChart({
                         );
                     })}
                 </div>
+
+                {/* Brzo dugme za prikaz/sakrivanje količina direktno na grafikonu */}
+                <button
+                    type="button"
+                    data-testid="smartchart-values-btn"
+                    onClick={() => updateCfg({ showValues: !cfg.showValues })}
+                    title="Prikaži ili sakrij tačne količine na grafikonu"
+                    className={`px-2 py-1.5 rounded-xl border text-[9px] font-black uppercase transition-all ${
+                        cfg.showValues
+                            ? 'bg-emerald-600/20 text-emerald-400 border-emerald-500/40'
+                            : 'bg-theme-panel border-theme-border text-theme-muted hover:text-theme-text'
+                    }`}
+                >
+                    {cfg.showValues ? '✓ 123' : '123'}
+                </button>
 
                 {/* Dugme za izbor PODATAKA (serije, kategorije, Top-N, sortiranje) */}
                 <div className="relative" ref={menuRef}>

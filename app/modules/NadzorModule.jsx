@@ -5,6 +5,8 @@ import { preracunajKolicinu, preracunajCijenuPoJedinici } from '../utils/mjereHe
 import MasterHeader from '../components/MasterHeader';
 import PametniDialog from '../components/PametniDialog';
 import NotificationDetailModal from '../components/NotificationDetailModal';
+import LivePogonPanel from '../components/LivePogonPanel';
+import TrupacDetailModal from '../components/TrupacDetailModal';
 import { ocistiTekstDetalja } from '../utils/notificationHelpers';
 import {
     jeQaTestniZapis,
@@ -32,8 +34,10 @@ const QA_TABELE_META = [
 export default function NadzorModule({ user, header, setHeader, onExit }) {
     const saas = useSaaS('nadzor_modul', {});
     const [logovi, setLogovi] = useState([]);
-    const [filter, setFilter] = useState('AKTIVNI'); // 'AKTIVNI' | 'ARHIVA' | 'AUTOTEST' | 'ALATI'
+    const [filter, setFilter] = useState('LIVE'); // 'LIVE' | 'AKTIVNI' | 'ARHIVA' | 'AUTOTEST' | 'ALATI'
     const [odabraniLog, setOdabraniLog] = useState(null);
+    const [selektovaniTrupac, setSelektovaniTrupac] = useState(null);
+    const [liveCounts, setLiveCounts] = useState({ otvoreneOtpremnice: 0, otvoreniTrupci: 0, otvoreniPaketi: 0, aktivniRadnici: 0 });
 
     // 🧹 QA/Test Čistač & 🔔 Pametni Podsjetnici
     const [qaSkenerBusy, setQaSkenerBusy] = useState(false);
@@ -71,7 +75,7 @@ export default function NadzorModule({ user, header, setHeader, onExit }) {
     }, [filter]);
 
     const ucitajLogove = async () => {
-        if (filter === 'AUTOTEST' || filter === 'ALATI') return;
+        if (filter === 'LIVE' || filter === 'AUTOTEST' || filter === 'ALATI') return;
         let query = supabase.from('sistem_audit_log').select('*');
         
         // Ako smo na tabu aktivnih, prikazujemo samo nepročitane crvene i žute
@@ -558,7 +562,21 @@ export default function NadzorModule({ user, header, setHeader, onExit }) {
             </div>
 
             {/* TABOVI */}
-            <div className="flex flex-wrap bg-theme-panel p-1.5 rounded-2xl border border-theme-border shadow-inner mb-6 mx-auto max-w-4xl gap-1 transition-colors">
+            <div className="flex flex-wrap bg-theme-panel p-1.5 rounded-2xl border border-theme-border shadow-inner mb-6 mx-auto max-w-5xl gap-1 transition-colors">
+                <button
+                    type="button"
+                    data-testid="nadzor-live-tab"
+                    onClick={() => setFilter('LIVE')}
+                    className={`flex-1 min-w-[165px] py-3 rounded-xl text-[10px] uppercase font-black transition-all flex items-center justify-center gap-2 ${filter === 'LIVE' ? 'bg-emerald-600 text-white shadow-lg' : 'text-emerald-400 hover:bg-emerald-950/30'}`}
+                >
+                    <span className="w-2 h-2 rounded-full bg-current animate-ping" />
+                    📡 LIVE POGON
+                    {liveCounts.otvoreneOtpremnice > 0 && (
+                        <span className="bg-amber-400 text-black text-[9px] px-1.5 py-0.5 rounded-full font-black">
+                            {liveCounts.otvoreneOtpremnice}
+                        </span>
+                    )}
+                </button>
                 <button 
                     onClick={() => setFilter('AKTIVNI')} 
                     className={`flex-1 min-w-[140px] py-3 rounded-xl text-[10px] uppercase font-black transition-all flex items-center justify-center gap-2 ${filter === 'AKTIVNI' ? 'bg-red-600 text-white shadow-lg' : 'text-theme-muted hover:text-theme-text'}`}
@@ -587,7 +605,13 @@ export default function NadzorModule({ user, header, setHeader, onExit }) {
                 </button>
             </div>
 
-            {filter === 'ALATI' ? (
+            {filter === 'LIVE' ? (
+                <LivePogonPanel
+                    user={user}
+                    onOpenTrupac={(t) => setSelektovaniTrupac(t)}
+                    onCountsChange={setLiveCounts}
+                />
+            ) : filter === 'ALATI' ? (
                 <div className="space-y-6 animate-in zoom-in-95">
                     {/* 1. SIGURNI QA / TEST ČISTAČ */}
                     <div className="bg-theme-card p-6 md:p-8 rounded-[2rem] border-2 border-amber-500/40 shadow-2xl space-y-5">
@@ -924,6 +948,14 @@ export default function NadzorModule({ user, header, setHeader, onExit }) {
                     user={user}
                     onClose={() => setOdabraniLog(null)}
                     onActionComplete={ucitajLogove}
+                />
+            )}
+
+            {selektovaniTrupac && (
+                <TrupacDetailModal
+                    trupac={selektovaniTrupac}
+                    onClose={() => setSelektovaniTrupac(null)}
+                    onSelectTrupac={(t) => setSelektovaniTrupac(t)}
                 />
             )}
         </div>

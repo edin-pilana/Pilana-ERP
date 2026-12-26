@@ -8,6 +8,8 @@ import PametniDialog from '../components/PametniDialog';
 import ScannerOverlay from '../components/ScannerOverlay';
 import { printDeklaracijaPaketa } from '../utils/printHelpers';
 import { exportToExcel } from '../utils/exportHelpers';
+import { prikazDatumaBHS, formatBrojBHS } from '../utils/dateHelpers';
+import TrupacDetailModal from '../components/TrupacDetailModal';
 import { useSaaS } from '../utils/useSaaS';
 
 export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
@@ -32,9 +34,20 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
     const [isScanning, setIsScanning] = useState(false);
 
     const [selektovaniPaket, setSelektovaniPaket] = useState(null);
+    const [selektovaniTrupac, setSelektovaniTrupac] = useState(null);
+    const [trupciViewMode, setTrupciViewMode] = useState(() => {
+        try { return localStorage.getItem('lager_trupci_view_mode') || 'otpremnice'; } catch { return 'otpremnice'; }
+    });
+    const [trupciStatusFilter, setTrupciStatusFilter] = useState('AKTIVNI'); // 'AKTIVNI' | 'U_TOKU' | 'ZAKLJUCENI' | 'SVE'
+    const [expandedOtpTrupci, setExpandedOtpTrupci] = useState({});
+    const isSuperadmin = String(user?.uloga || '').toLowerCase().trim() === 'superadmin';
     const [historija, setHistorija] = useState([]);
     const [izvedeniPaketi, setIzvedeniPaketi] = useState([]);
     const [isPrinting, setIsPrinting] = useState(false);
+
+    useEffect(() => {
+        try { localStorage.setItem('lager_trupci_view_mode', trupciViewMode); } catch {}
+    }, [trupciViewMode]);
 
     const [fPaket, setFPaket] = useState({ rn: '', debljinaOd: '', debljinaDo: '', sirinaOd: '', sirinaDo: '', duzinaOd: '', duzinaDo: '' });
 
@@ -274,8 +287,18 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
             .on('postgres_changes', { event: '*', schema: 'public', table: 'paketi' }, () => loadData())
             .on('postgres_changes', { event: '*', schema: 'public', table: 'trupci' }, () => loadData())
             .subscribe();
-        return () => { supabase.removeChannel(channel); };
-    }, [glavniTab, subTabPaketi]);
+        // Pouzdani 5s live fallback dok Superadmin gleda Lager trupaca (da vidi nove unose i prije zaključivanja!)
+        const pollTimer = (isSuperadmin && glavniTab === 'trupci')
+            ? setInterval(() => {
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+                loadData(true);
+            }, 5000)
+            : null;
+        return () => {
+            supabase.removeChannel(channel);
+            if (pollTimer) clearInterval(pollTimer);
+        };
+    }, [glavniTab, subTabPaketi, isSuperadmin]);
 
     const grupirajPakete = (redovi) => {
         const mapa = {};
@@ -376,14 +399,16 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
         return sve;
     };
 
-    const loadData = async () => {
-        setLoading(true);
+    const loadData = async (silent = false) => {
+        if (!silent) setLoading(true);
         try {
             const [nalozi, katal, paketiSvi, trupciSvi] = await Promise.all([
                 ucitajSveSaPaginacijom('radni_nalozi', 'id, kupac_naziv, status, stavke_jsonb, broj_ponude, datum, rok_isporuke, napomena, tip_naloga', 'datum'),
                 ucitajSveSaPaginacijom('katalog_proizvoda', '*', 'sifra'),
                 ucitajSveSaPaginacijom('paketi', '*', 'created_at'),
-                ucitajSveSaPaginacijom('trupci', '*', 'created_at', (q) => q.eq('zakljucen_prijem', true).eq('status', 'na_lageru')),
+                isSuperadmin
+                    ? ucitajSveSaPaginacijom('trupci', '*', 'created_at')
+                    : ucitajSveSaPaginacijom('trupci', '*', 'created_at', (q) => q.eq('zakljucen_prijem', true).eq('status', 'na_lageru')),
             ]);
             setAktivniNalozi(nalozi || []);
             setKatalog(katal || []);
@@ -391,7 +416,7 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
             setPaketi(grupirajPakete(paketiSvi || []));
             setTrupci(trupciSvi || []);
         } finally {
-            setLoading(false);
+            if (!silent) setLoading(false);
         }
     };
 
@@ -818,14 +843,90 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
         return m2;
     }, [paketiZaRN]);
 
+    const brojOtvorenihTrupacaLive = useMemo(() => {
+        return (trupci || []).filter((t) => t.zakljucen_prijem === false).length;
+    }, [trupci]);
+
     const filtriraniTrupci = useMemo(() => {
         return trupci.filter(item => {
+            const st = String(item.status || 'na_lageru').toLowerCase().trim();
+            const jeOtvoren = item.zakljucen_prijem === false;
+
+            if (isSuperadmin) {
+                if (trupciStatusFilter === 'U_TOKU' && !jeOtvoren) return false;
+                if (trupciStatusFilter === 'ZAKLJUCENI' && (jeOtvoren || st !== 'na_lageru')) return false;
+                if (trupciStatusFilter === 'AKTIVNI' && st !== 'na_lageru' && !jeOtvoren) return false;
+            } else {
+                if (jeOtvoren || st !== 'na_lageru') return false;
+            }
+
             if (!pretraga) return true;
             const s = normalizujZaPretragu(pretraga);
-            const tekst = normalizujZaPretragu([item.id, item.sumarija, item.otpremnica_broj, item.vrsta, item.klasa].filter(Boolean).join(' '));
+            const tekst = normalizujZaPretragu([
+                item.id, item.broj_plocice, item.sumarija, item.podruznica, item.prevoznik,
+                item.odjel, item.otpremnica_broj, item.vrsta, item.klasa, item.snimio_korisnik, item.status
+            ].filter(Boolean).join(' '));
             return tekst.includes(s);
         });
-    }, [trupci, pretraga]);
+    }, [trupci, pretraga, isSuperadmin, trupciStatusFilter]);
+
+    const grupeOtpremnicaTrupaca = useMemo(() => {
+        const mapa = new Map();
+        filtriraniTrupci.forEach((t) => {
+            const broj = String(t.otpremnica_broj || '').trim() || 'BEZ-BROJA';
+            const kljuc = `${broj}__${t.sumarija || ''}`;
+            if (!mapa.has(kljuc)) {
+                mapa.set(kljuc, {
+                    kljuc,
+                    otpremnica_broj: broj,
+                    sumarija: t.sumarija || '—',
+                    podruznica: t.podruznica || '',
+                    prevoznik: t.prevoznik || '',
+                    odjel: t.odjel || '',
+                    otpremnica_datum: t.otpremnica_datum || t.datum_prijema || '',
+                    datum_prijema: t.datum_prijema || '',
+                    snimio_korisnik: t.snimio_korisnik || '—',
+                    trupci: [],
+                    imaOtvorenih: false,
+                    naLageruKom: 0,
+                    prorezanoKom: 0,
+                    prekrojenoKom: 0,
+                    kontrolisanihKom: 0,
+                    papirnoM3: 0,
+                    efektivnoM3: 0,
+                    nabavnaKM: 0,
+                    vrsteMapa: {},
+                    zadnjiUnos: '',
+                });
+            }
+            const g = mapa.get(kljuc);
+            g.trupci.push(t);
+            const st = String(t.status || 'na_lageru').toLowerCase().trim();
+            if (t.zakljucen_prijem === false) g.imaOtvorenih = true;
+            if (st === 'na_lageru') g.naLageruKom++;
+            else if (st === 'prorezano') g.prorezanoKom++;
+            else if (st === 'prekrojeno') g.prekrojenoKom++;
+
+            const pVol = parseFloat(t.zapremina || 0) || 0;
+            const imaKont = t.kontrolna_zapremina !== null && t.kontrolna_zapremina !== undefined && parseFloat(t.kontrolna_zapremina) > 0;
+            if (imaKont) g.kontrolisanihKom++;
+            const eVol = imaKont ? (parseFloat(t.kontrolna_zapremina) || 0) : pVol;
+
+            g.papirnoM3 += pVol;
+            g.efektivnoM3 += eVol;
+            g.nabavnaKM += parseFloat(t.nabavna_vrijednost || 0) || 0;
+            const vKey = `${t.vrsta || '—'}${t.klasa ? ` (${t.klasa})` : ''}`;
+            g.vrsteMapa[vKey] = (g.vrsteMapa[vKey] || 0) + 1;
+            if (t.created_at && (!g.zadnjiUnos || t.created_at > g.zadnjiUnos)) {
+                g.zadnjiUnos = t.created_at;
+            }
+        });
+        return Array.from(mapa.values()).sort((a, b) => {
+            // Live nezaključene otpremnice uvijek idu prve na vrh za Superadmina!
+            if (a.imaOtvorenih !== b.imaOtvorenih) return a.imaOtvorenih ? -1 : 1;
+            return String(b.zadnjiUnos || b.datum_prijema || '').localeCompare(String(a.zadnjiUnos || a.datum_prijema || ''));
+        });
+    }, [filtriraniTrupci]);
 
 
     const zapisiU_Log = async (akcija, detalji) => {
@@ -1230,6 +1331,47 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
                                     ))}
                                 </div>
                             )}
+                            {glavniTab === 'trupci' && (
+                                <>
+                                    <div className="flex bg-theme-card p-1 rounded-2xl border border-theme-border shrink-0">
+                                        <button
+                                            type="button"
+                                            data-testid="trupci-view-otpremnice"
+                                            onClick={() => setTrupciViewMode('otpremnice')}
+                                            className={`px-3.5 py-2 rounded-xl text-[9px] font-black uppercase transition-all ${trupciViewMode === 'otpremnice' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:text-theme-text'}`}
+                                        >
+                                            📋 Po Otpremnicama
+                                        </button>
+                                        <button
+                                            type="button"
+                                            data-testid="trupci-view-pojedinacno"
+                                            onClick={() => setTrupciViewMode('pojedinacno')}
+                                            className={`px-3.5 py-2 rounded-xl text-[9px] font-black uppercase transition-all ${trupciViewMode === 'pojedinacno' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:text-theme-text'}`}
+                                        >
+                                            🪵 Pojedinačno
+                                        </button>
+                                    </div>
+                                    {isSuperadmin && (
+                                        <div className="flex bg-theme-card p-1 rounded-2xl border border-theme-border shrink-0 overflow-x-auto custom-scrollbar">
+                                            {[
+                                                ['AKTIVNI', `Aktivni${brojOtvorenihTrupacaLive > 0 ? ` (+${brojOtvorenihTrupacaLive} live)` : ''}`],
+                                                ['U_TOKU', `⏳ U toku (${brojOtvorenihTrupacaLive})`],
+                                                ['ZAKLJUCENI', 'Zaključeni'],
+                                                ['SVE', 'Sve (i prorezano)'],
+                                            ].map(([val, lbl]) => (
+                                                <button
+                                                    key={val}
+                                                    type="button"
+                                                    onClick={() => setTrupciStatusFilter(val)}
+                                                    className={`px-3 py-2 shrink-0 rounded-xl text-[9px] font-black uppercase transition-all ${trupciStatusFilter === val ? (val === 'U_TOKU' ? 'bg-amber-500 text-black shadow-md' : 'bg-theme-accent text-white shadow-md') : 'text-slate-400 hover:text-theme-text'}`}
+                                                >
+                                                    {lbl}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </>
+                            )}
                             <button
                                 type="button"
                                 data-testid="lager-excel-btn"
@@ -1253,6 +1395,28 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
                                             ],
                                             rows: filtriraniPaketi,
                                             summaryRow: { paket_id: 'UKUPNO', kolicina_final: parseFloat(ukupM3.toFixed(3)) },
+                                        });
+                                    } else if (trupciViewMode === 'otpremnice') {
+                                        const ukupM3 = grupeOtpremnicaTrupaca.reduce((s, g) => s + g.efektivnoM3, 0);
+                                        const ukupKom = grupeOtpremnicaTrupaca.reduce((s, g) => s + g.trupci.length, 0);
+                                        const ukupKM = grupeOtpremnicaTrupaca.reduce((s, g) => s + g.nabavnaKM, 0);
+                                        exportToExcel({
+                                            filename: `Lager_Trupci_PoOtpremnicama_${new Date().toISOString().slice(0, 10)}`,
+                                            sheetName: 'Otpremnice Trupaca',
+                                            title: `Lager Trupaca po Otpremnicama (${grupeOtpremnicaTrupaca.length} otpr. / ${ukupKom} kom)`,
+                                            columns: [
+                                                { key: 'otpremnica_broj', label: 'Otpremnica', width: 140 },
+                                                { key: 'sumarija', label: 'Šumarija', width: 150 },
+                                                { key: 'podruznica', label: 'Podružnica', width: 120 },
+                                                { key: 'prevoznik', label: 'Prevoznik', width: 120 },
+                                                { key: 'trupci', label: 'Komada', type: 'number', width: 85, format: (v) => v.length },
+                                                { key: 'papirnoM3', label: 'Papirno (m³)', type: 'number', width: 105, format: (v) => parseFloat(Number(v || 0).toFixed(3)) },
+                                                { key: 'efektivnoM3', label: 'Efektivno (m³)', type: 'number', width: 110, format: (v) => parseFloat(Number(v || 0).toFixed(3)) },
+                                                { key: 'nabavnaKM', label: 'Vrijednost (KM)', type: 'number', width: 120, format: (v) => parseFloat(Number(v || 0).toFixed(2)) },
+                                                { key: 'imaOtvorenih', label: 'Status', width: 110, format: (v) => v ? 'U TOKU PRIJEMA' : 'ZAKLJUČEN' },
+                                            ],
+                                            rows: grupeOtpremnicaTrupaca,
+                                            summaryRow: { otpremnica_broj: 'UKUPNO', efektivnoM3: parseFloat(ukupM3.toFixed(3)), nabavnaKM: parseFloat(ukupKM.toFixed(2)) },
                                         });
                                     } else {
                                         const ukupM3 = filtriraniTrupci.reduce((s, t) => s + (parseFloat(t.kontrolna_zapremina || t.zapremina || 0) || 0), 0);
@@ -1458,40 +1622,213 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
 
             {(glavniTab === 'paketi' || glavniTab === 'trupci') && (
                 <>
-                    <div className="flex justify-between items-center bg-theme-card p-4 rounded-2xl border border-theme-border" style={{ backgroundColor: saas.ui.boja_kartice }}>
-                        <p className="text-slate-500 text-xs uppercase">Prikazano: <span className="text-theme-text font-black ml-1">{stats.count}</span></p>
-                        <p className="text-emerald-500 text-sm font-black uppercase">Ukupna zapremina: <span className="text-2xl ml-2 text-emerald-400">{stats.m3} m³</span></p>
+                    <div className="flex flex-wrap justify-between items-center gap-2 bg-theme-card p-4 rounded-2xl border border-theme-border" style={{ backgroundColor: saas.ui.boja_kartice }}>
+                        <div className="flex items-center gap-3 flex-wrap">
+                            <p className="text-slate-500 text-xs uppercase">
+                                {glavniTab === 'trupci' && trupciViewMode === 'otpremnice' ? (
+                                    <>Otpremnica: <span className="text-theme-text font-black ml-1">{grupeOtpremnicaTrupaca.length}</span> <span className="ml-2">Trupaca: <span className="text-theme-text font-black">{stats.count}</span></span></>
+                                ) : (
+                                    <>Prikazano: <span className="text-theme-text font-black ml-1">{stats.count}</span></>
+                                )}
+                            </p>
+                            {glavniTab === 'trupci' && isSuperadmin && brojOtvorenihTrupacaLive > 0 && (
+                                <span className="text-[10px] font-black uppercase px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40 animate-pulse">
+                                    ● {brojOtvorenihTrupacaLive} trupaca u toku prijema (LIVE)
+                                </span>
+                            )}
+                            {glavniTab === 'trupci' && (
+                                <span className="text-[10px] font-bold text-theme-muted hidden sm:inline">
+                                    • Kliknite na bilo koji trupac za sve detalje
+                                </span>
+                            )}
+                        </div>
+                        <p className="text-emerald-500 text-sm font-black uppercase">Ukupna zapremina: <span className="text-2xl ml-2 text-emerald-400">{formatBrojBHS(parseFloat(stats.m3 || 0), 3)} m³</span></p>
                     </div>
 
-                    {saas.isEditMode && <div className="bg-amber-500/20 border border-dashed border-amber-500 rounded-xl px-3 py-1 text-[9px] text-amber-300 font-black uppercase tracking-widest col-span-full">✎ Uređivanje: pločice — veličina i boja slova po stavci se mijenjaju gore u God Mode panelu (sekcija 3)</div>}
-                    <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 ${saas.isEditMode ? 'border-2 border-dashed border-amber-500/50 rounded-2xl p-2' : ''}`}>
-                        {loading ? (
-                            <div className="col-span-full text-center py-20 animate-pulse text-theme-accent font-black tracking-widest uppercase">Učitavam lager...</div>
-                        ) : (glavniTab === 'paketi' ? filtriraniPaketi : filtriraniTrupci).map(item => {
-                            if (glavniTab === 'trupci') {
-                                return (
-                                    <div key={item.id} onClick={() => { if(glavniTab==='paketi') ucitajHistoriju(item); }} className="p-5 rounded-box border border-theme-border bg-theme-panel hover:border-theme-accent hover:-translate-y-1 cursor-pointer transition-all shadow-xl group relative overflow-hidden">
-                                        <div className="flex justify-between items-start mb-3">
-                                            <div className="flex-1 pr-2">
-                                                <p className="text-amber-500 font-black text-lg font-mono">QR: {item.id}</p>
-                                                <p className="text-theme-text font-bold text-xs uppercase mt-1">{item.vrsta} | Klasa: {item.klasa}</p>
-                                                <div className="flex gap-2 mt-2">
-                                                    <span className="text-[9px] bg-theme-card text-theme-text px-2 py-1 rounded border border-theme-border font-black uppercase shadow-inner">Dužina: {item.kontrolna_duzina || item.duzina} m</span>
-                                                    <span className="text-[9px] bg-theme-card text-theme-text px-2 py-1 rounded border border-theme-border font-black uppercase shadow-inner">Prečnik: Ø {item.kontrolni_promjer || item.promjer} cm</span>
+                    {glavniTab === 'trupci' && trupciViewMode === 'otpremnice' ? (
+                        loading ? (
+                            <div className="text-center py-20 animate-pulse text-theme-accent font-black tracking-widest uppercase">Učitavam otpremnice trupaca...</div>
+                        ) : grupeOtpremnicaTrupaca.length === 0 ? (
+                            <div className="text-center py-16 text-theme-muted text-xs font-bold border-2 border-dashed border-theme-border rounded-2xl">
+                                Trenutno nema otpremnica trupaca za odabrani filter.
+                            </div>
+                        ) : (
+                            <div className="space-y-4">
+                                {grupeOtpremnicaTrupaca.map((g) => {
+                                    const isOpen = !!expandedOtpTrupci[g.kljuc];
+                                    const razlikaKontrole = g.efektivnoM3 - g.papirnoM3;
+                                    return (
+                                        <div
+                                            key={g.kljuc}
+                                            data-testid="otpremnica-trupaca-card"
+                                            className={`rounded-2xl border-2 overflow-hidden shadow-xl transition-all ${
+                                                g.imaOtvorenih
+                                                    ? 'bg-amber-950/15 border-amber-500/60'
+                                                    : 'bg-theme-panel border-theme-border hover:border-emerald-500/50'
+                                            }`}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() => setExpandedOtpTrupci((prev) => ({ ...prev, [g.kljuc]: !prev[g.kljuc] }))}
+                                                className="w-full p-5 text-left flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 hover:bg-white/[0.02] transition-colors"
+                                            >
+                                                <div className="flex-1 min-w-0 space-y-2">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        {g.imaOtvorenih ? (
+                                                            <span className="text-[9px] font-black uppercase px-2.5 py-0.5 rounded-full bg-amber-500 text-black animate-pulse">
+                                                                ⏳ U TOKU PRIJEMA (LIVE)
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-[9px] font-black uppercase px-2.5 py-0.5 rounded-full bg-emerald-600 text-white">
+                                                                ✅ ZAKLJUČEN
+                                                            </span>
+                                                        )}
+                                                        <span className="text-lg font-black font-mono text-amber-400">
+                                                            {g.otpremnica_broj}
+                                                        </span>
+                                                        <span className="text-xs font-black text-theme-text">
+                                                            • {g.sumarija}{g.podruznica ? ` (${g.podruznica})` : ''}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] font-bold text-theme-muted uppercase">
+                                                        {g.prevoznik && <span>🚚 Prevoznik: <span className="text-theme-text">{g.prevoznik}</span></span>}
+                                                        {g.odjel && <span>📍 Odjel: <span className="text-theme-text font-mono">{g.odjel}</span></span>}
+                                                        <span>📅 Datum: <span className="text-theme-text">{g.otpremnica_datum ? prikazDatumaBHS(g.otpremnica_datum) : '—'}</span></span>
+                                                        <span>👤 Primio: <span className="text-blue-400">{g.snimio_korisnik}</span></span>
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                                        {Object.entries(g.vrsteMapa).map(([vk, cnt]) => (
+                                                            <span key={vk} className="text-[9px] font-black uppercase px-2 py-0.5 rounded-lg bg-theme-card border border-theme-border text-theme-text">
+                                                                {vk}: {cnt} kom
+                                                            </span>
+                                                        ))}
+                                                        {g.kontrolisanihKom > 0 && (
+                                                            <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-lg border ${razlikaKontrole < 0 ? 'bg-red-500/15 text-red-400 border-red-500/30' : 'bg-blue-500/15 text-blue-400 border-blue-500/30'}`}>
+                                                                Kontrola ({g.kontrolisanihKom} kom): {razlikaKontrole >= 0 ? '+' : ''}{formatBrojBHS(razlikaKontrole, 3)} m³
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </div>
-                                                <p className="text-[9px] text-slate-500 mt-3 font-bold uppercase">Šumarija: <span className="text-theme-text">{item.sumarija}</span></p>
-                                                <p className="text-[9px] text-slate-500 mt-1 font-bold uppercase">Otpremnica: <span className="text-theme-text">{item.otpremnica_broj}</span></p>
-                                            </div>
-                                            <div className="text-right flex flex-col items-end shrink-0">
-                                                <div className="bg-emerald-900/20 border border-emerald-500/30 px-3 py-2 rounded-xl text-right">
-                                                    <p className="text-emerald-400 font-black text-xl font-mono leading-none">{parseFloat(item.kontrolna_zapremina || item.zapremina || 0).toFixed(3)} <span className="text-[10px]">m³</span></p>
+
+                                                <div className="flex items-center gap-4 shrink-0">
+                                                    <div className="text-right">
+                                                        <p className="text-2xl font-black font-mono text-emerald-400 leading-none">
+                                                            {formatBrojBHS(g.efektivnoM3, 3)} <span className="text-xs">m³</span>
+                                                        </p>
+                                                        <p className="text-[10px] font-bold text-theme-muted mt-1">
+                                                            {g.trupci.length} kom
+                                                            {g.nabavnaKM > 0 && ` • ${formatBrojBHS(g.nabavnaKM, 2)} KM`}
+                                                        </p>
+                                                        {Math.abs(razlikaKontrole) > 0.0005 && (
+                                                            <p className="text-[9px] text-slate-400 font-mono">
+                                                                Papirno: {formatBrojBHS(g.papirnoM3, 3)} m³
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                    <span className="px-3 py-2 rounded-xl bg-theme-card border border-theme-border text-[10px] font-black uppercase text-theme-text">
+                                                        {isOpen ? 'Sakrij ▲' : `Trupci (${g.trupci.length}) ▼`}
+                                                    </span>
                                                 </div>
-                                                <p className="text-[8px] text-slate-500 mt-3 font-bold uppercase">Prijem: <br/>{item.datum_prijema ? new Date(item.datum_prijema).toLocaleDateString('bs-BA') : '—'}</p>
-                                            </div>
+                                            </button>
+
+                                            {isOpen && (
+                                                <div className="border-t border-theme-border bg-theme-card/60 p-4 overflow-x-auto">
+                                                    <table className="w-full text-left text-xs border-collapse min-w-[680px]">
+                                                        <thead>
+                                                            <tr className="text-[10px] uppercase font-black text-theme-muted border-b border-theme-border">
+                                                                <th className="py-2 pr-3">QR / ID</th>
+                                                                <th className="py-2 pr-3">Pločica</th>
+                                                                <th className="py-2 pr-3">Vrsta / Klasa</th>
+                                                                <th className="py-2 pr-3 text-right">Dužina (m)</th>
+                                                                <th className="py-2 pr-3 text-right">Prečnik (cm)</th>
+                                                                <th className="py-2 pr-3 text-right">Zapremina (m³)</th>
+                                                                <th className="py-2 pr-3 text-right">Nabavna (KM)</th>
+                                                                <th className="py-2">Status</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody className="divide-y divide-theme-border/40">
+                                                            {g.trupci.map((tr) => {
+                                                                const imaKont = tr.kontrolna_zapremina !== null && tr.kontrolna_zapremina !== undefined && parseFloat(tr.kontrolna_zapremina) > 0;
+                                                                const jeOtv = tr.zakljucen_prijem === false;
+                                                                return (
+                                                                    <tr
+                                                                        key={tr.id}
+                                                                        onClick={() => setSelektovaniTrupac(tr)}
+                                                                        className="hover:bg-theme-panel cursor-pointer transition-colors"
+                                                                        title="Kliknite za sve detalje o ovom trupcu"
+                                                                    >
+                                                                        <td className="py-2.5 pr-3 font-mono font-black text-amber-400">{tr.id}</td>
+                                                                        <td className="py-2.5 pr-3 font-mono text-theme-muted">{tr.broj_plocice || '—'}</td>
+                                                                        <td className="py-2.5 pr-3 font-bold">{tr.vrsta} • Kl. {tr.klasa}</td>
+                                                                        <td className="py-2.5 pr-3 text-right font-mono">{formatBrojBHS(parseFloat(tr.kontrolna_duzina || tr.duzina || 0), 2)}</td>
+                                                                        <td className="py-2.5 pr-3 text-right font-mono">Ø {formatBrojBHS(parseFloat(tr.kontrolni_promjer || tr.promjer || 0), 1)}</td>
+                                                                        <td className="py-2.5 pr-3 text-right font-mono font-black text-emerald-400">
+                                                                            {formatBrojBHS(parseFloat(imaKont ? tr.kontrolna_zapremina : tr.zapremina || 0), 3)}
+                                                                            {imaKont && <span className="ml-1 text-[9px] text-amber-400" title="Kontrolno mjereno">★</span>}
+                                                                        </td>
+                                                                        <td className="py-2.5 pr-3 text-right font-mono">
+                                                                            {parseFloat(tr.nabavna_vrijednost || 0) > 0 ? formatBrojBHS(parseFloat(tr.nabavna_vrijednost), 2) : '—'}
+                                                                        </td>
+                                                                        <td className="py-2.5">
+                                                                            <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                                                                                jeOtv ? 'bg-amber-500 text-black' :
+                                                                                String(tr.status || '').toLowerCase() === 'prorezano' ? 'bg-red-600/80 text-white' :
+                                                                                String(tr.status || '').toLowerCase() === 'prekrojeno' ? 'bg-purple-600/80 text-white' :
+                                                                                'bg-emerald-600/80 text-white'
+                                                                            }`}>
+                                                                                {jeOtv ? 'U toku' : (tr.status || 'na_lageru')}
+                                                                            </span>
+                                                                        </td>
+                                                                    </tr>
+                                                                );
+                                                            })}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            )}
                                         </div>
-                                    </div>
-                                );
-                            }
+                                    );
+                                })}
+                            </div>
+                        )
+                    ) : (
+                        <>
+                            {saas.isEditMode && <div className="bg-amber-500/20 border border-dashed border-amber-500 rounded-xl px-3 py-1 text-[9px] text-amber-300 font-black uppercase tracking-widest col-span-full">✎ Uređivanje: pločice — veličina i boja slova po stavci se mijenjaju gore u God Mode panelu (sekcija 3)</div>}
+                            <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 ${saas.isEditMode ? 'border-2 border-dashed border-amber-500/50 rounded-2xl p-2' : ''}`}>
+                                {loading ? (
+                                    <div className="col-span-full text-center py-20 animate-pulse text-theme-accent font-black tracking-widest uppercase">Učitavam lager...</div>
+                                ) : (glavniTab === 'paketi' ? filtriraniPaketi : filtriraniTrupci).map(item => {
+                                    if (glavniTab === 'trupci') {
+                                        const jeOtv = item.zakljucen_prijem === false;
+                                        const imaKont = item.kontrolna_zapremina !== null && item.kontrolna_zapremina !== undefined && parseFloat(item.kontrolna_zapremina) > 0;
+                                        return (
+                                            <div key={item.id} onClick={() => setSelektovaniTrupac(item)} className={`p-5 rounded-box border hover:-translate-y-1 cursor-pointer transition-all shadow-xl group relative overflow-hidden ${jeOtv ? 'border-amber-500 bg-amber-950/20' : 'border-theme-border bg-theme-panel hover:border-theme-accent'}`}>
+                                                <div className="flex justify-between items-start mb-2">
+                                                    <div className="flex-1 pr-2">
+                                                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                                            {jeOtv && <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-500 text-black animate-pulse">U TOKU PRIJEMA</span>}
+                                                            {imaKont && <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30">★ KONTROLA</span>}
+                                                        </div>
+                                                        <p className="text-amber-500 font-black text-lg font-mono">QR: {item.id}</p>
+                                                        <p className="text-theme-text font-bold text-xs uppercase mt-1">{item.vrsta} | Klasa: {item.klasa}{item.broj_plocice ? ` | Pl: ${item.broj_plocice}` : ''}</p>
+                                                        <div className="flex gap-2 mt-2 flex-wrap">
+                                                            <span className="text-[9px] bg-theme-card text-theme-text px-2 py-1 rounded border border-theme-border font-black uppercase shadow-inner">Dužina: {formatBrojBHS(parseFloat(item.kontrolna_duzina || item.duzina || 0), 2)} m</span>
+                                                            <span className="text-[9px] bg-theme-card text-theme-text px-2 py-1 rounded border border-theme-border font-black uppercase shadow-inner">Prečnik: Ø {formatBrojBHS(parseFloat(item.kontrolni_promjer || item.promjer || 0), 1)} cm</span>
+                                                        </div>
+                                                        <p className="text-[9px] text-slate-500 mt-3 font-bold uppercase">Šumarija: <span className="text-theme-text">{item.sumarija}</span></p>
+                                                        <p className="text-[9px] text-slate-500 mt-1 font-bold uppercase">Otpremnica: <span className="text-theme-text">{item.otpremnica_broj}</span></p>
+                                                    </div>
+                                                    <div className="text-right flex flex-col items-end shrink-0">
+                                                        <div className="bg-emerald-900/20 border border-emerald-500/30 px-3 py-2 rounded-xl text-right">
+                                                            <p className="text-emerald-400 font-black text-xl font-mono leading-none">{formatBrojBHS(parseFloat(item.kontrolna_zapremina || item.zapremina || 0), 3)} <span className="text-[10px]">m³</span></p>
+                                                        </div>
+                                                        <p className="text-[8px] text-slate-500 mt-3 font-bold uppercase">Prijem: <br/>{item.datum_prijema ? prikazDatumaBHS(item.datum_prijema) : '—'}</p>
+                                                        <span className="text-[9px] font-black text-theme-accent mt-2 group-hover:underline">Detalji →</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    }
                             // ---- PAKETI: 1 paket_id = 1 pločica ----
                             const kupac = kupacZaPaket(item);
                             // FIX za "70.00 kom + 86.00 m1" + "≈ 86 kom": staro je grupisalo samo po JM-u,
@@ -1568,6 +1905,8 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
                             );
                         })}
                     </div>
+                        </>
+                    )}
                 </>
             )}
             </div>
@@ -1627,6 +1966,14 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
                         <button onClick={() => isprintajAutomatski(selektovaniPaket)} disabled={isPrinting} className="w-full py-5 bg-blue-600 hover:bg-blue-500 text-white font-black rounded-2xl uppercase shadow-lg text-xs tracking-widest">🖨️ Isprintaj deklaraciju (Auto QR + cm)</button>
                     </div>
                 </div>
+            )}
+
+            {selektovaniTrupac && (
+                <TrupacDetailModal
+                    trupac={selektovaniTrupac}
+                    onClose={() => setSelektovaniTrupac(null)}
+                    onSelectTrupac={(t) => setSelektovaniTrupac(t)}
+                />
             )}
 
             {isScanning && <ScannerOverlay onScan={(text) => { setPretraga(text.toUpperCase()); setIsScanning(false); }} onClose={() => setIsScanning(false)} />}
