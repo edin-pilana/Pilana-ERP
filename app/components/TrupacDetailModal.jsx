@@ -29,7 +29,7 @@ export default function TrupacDetailModal({ trupac, onClose, onSelectTrupac = nu
                     supabase.from('prorez_log').select('*').eq('trupac_id', tid).order('created_at', { ascending: false }).limit(5),
                     trupac.parent_id ? supabase.from('trupci').select('*').eq('id', trupac.parent_id).maybeSingle() : Promise.resolve({ data: null }),
                     supabase.from('trupci').select('*').eq('parent_id', tid).order('id', { ascending: true }),
-                    supabase.from('paketi').select('id, paket_id, naziv_proizvoda, debljina, sirina, duzina, kolicina_ulaz, jm, kolicina_final, masina, status, otpremnica_id, broj_veze, ulaz_trupci_ids').contains('ulaz_trupci_ids', [tid]).limit(30),
+                    supabase.from('paketi').select('id, paket_id, naziv_proizvoda, debljina, sirina, duzina, kolicina_ulaz, jm, kolicina_final, masina, status, otpremnica_id, broj_veze, ulaz_trupci_ids').filter('ulaz_trupci_ids', 'cs', `{"${tid.replace(/["\\{}]/g, '')}"}`).limit(30),
                     supabase.from('sistem_audit_log').select('*').ilike('detalji', `%${tid}%`).order('vrijeme', { ascending: false }).limit(25),
                 ]);
 

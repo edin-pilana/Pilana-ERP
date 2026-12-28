@@ -1318,60 +1318,12 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
 
             {(glavniTab === 'paketi' || glavniTab === 'trupci') && (
                 <div className="bg-theme-card backdrop-blur-[var(--glass-blur)] p-6 rounded-box border border-theme-border shadow-2xl space-y-5 relative z-40" style={{ backgroundColor: saas.ui.boja_kartice }}>
-                    <div className="flex flex-col xl:flex-row gap-4">
-                        <div className="flex-1 relative min-w-0">
-                            <input value={pretraga} onChange={e => setPretraga(e.target.value.toUpperCase())} placeholder={glavniTab === 'paketi' ? pod.labelBrza : "Pretraga po ID-u, Šumariji, Otpremnici, Vrsti..."} className="w-full min-w-0 py-4 pl-4 pr-16 bg-theme-panel border border-theme-border rounded-2xl text-theme-text outline-none focus:border-blue-500 font-black uppercase shadow-inner" />
-                            <button onClick={() => setIsScanning(true)} className="absolute right-2 top-2 bottom-2 px-3.5 bg-theme-accent rounded-xl text-white font-bold hover:opacity-80 transition-all shadow-lg text-xl">📷</button>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                            {glavniTab === 'paketi' && (
-                                <div className="flex bg-theme-card p-1 rounded-2xl border border-theme-border shrink-0 overflow-x-auto custom-scrollbar">
-                                    {['U PROIZVODNJI', 'NA STANJU', 'OTPREMLJENO'].map(t => (
-                                        <button key={t} onClick={() => setSubTabPaketi(t)} className={`px-4 py-2 shrink-0 rounded-xl text-[9px] font-black uppercase transition-all ${subTabPaketi === t ? 'bg-theme-accent text-white shadow-md' : 'text-slate-500 hover:text-theme-text'}`}>{t}</button>
-                                    ))}
-                                </div>
-                            )}
-                            {glavniTab === 'trupci' && (
-                                <>
-                                    <div className="flex bg-theme-card p-1 rounded-2xl border border-theme-border shrink-0">
-                                        <button
-                                            type="button"
-                                            data-testid="trupci-view-otpremnice"
-                                            onClick={() => setTrupciViewMode('otpremnice')}
-                                            className={`px-3.5 py-2 rounded-xl text-[9px] font-black uppercase transition-all ${trupciViewMode === 'otpremnice' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:text-theme-text'}`}
-                                        >
-                                            📋 Po Otpremnicama
-                                        </button>
-                                        <button
-                                            type="button"
-                                            data-testid="trupci-view-pojedinacno"
-                                            onClick={() => setTrupciViewMode('pojedinacno')}
-                                            className={`px-3.5 py-2 rounded-xl text-[9px] font-black uppercase transition-all ${trupciViewMode === 'pojedinacno' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:text-theme-text'}`}
-                                        >
-                                            🪵 Pojedinačno
-                                        </button>
-                                    </div>
-                                    {isSuperadmin && (
-                                        <div className="flex bg-theme-card p-1 rounded-2xl border border-theme-border shrink-0 overflow-x-auto custom-scrollbar">
-                                            {[
-                                                ['AKTIVNI', `Aktivni${brojOtvorenihTrupacaLive > 0 ? ` (+${brojOtvorenihTrupacaLive} live)` : ''}`],
-                                                ['U_TOKU', `⏳ U toku (${brojOtvorenihTrupacaLive})`],
-                                                ['ZAKLJUCENI', 'Zaključeni'],
-                                                ['SVE', 'Sve (i prorezano)'],
-                                            ].map(([val, lbl]) => (
-                                                <button
-                                                    key={val}
-                                                    type="button"
-                                                    onClick={() => setTrupciStatusFilter(val)}
-                                                    className={`px-3 py-2 shrink-0 rounded-xl text-[9px] font-black uppercase transition-all ${trupciStatusFilter === val ? (val === 'U_TOKU' ? 'bg-amber-500 text-black shadow-md' : 'bg-theme-accent text-white shadow-md') : 'text-slate-400 hover:text-theme-text'}`}
-                                                >
-                                                    {lbl}
-                                                </button>
-                                            ))}
-                                        </div>
-                                    )}
-                                </>
-                            )}
+                    <div className="flex flex-col gap-3">
+                        <div className="flex flex-col sm:flex-row gap-3">
+                            <div className="flex-1 relative min-w-0">
+                                <input value={pretraga} onChange={e => setPretraga(e.target.value.toUpperCase())} placeholder={glavniTab === 'paketi' ? pod.labelBrza : "Pretraga po ID-u, pločici, šumariji, otpremnici, vrsti..."} className="w-full min-w-0 py-4 pl-4 pr-16 bg-theme-panel border border-theme-border rounded-2xl text-theme-text outline-none focus:border-blue-500 font-black uppercase shadow-inner" />
+                                <button onClick={() => setIsScanning(true)} className="absolute right-2 top-2 bottom-2 px-3.5 bg-theme-accent rounded-xl text-white font-bold hover:opacity-80 transition-all shadow-lg text-xl">📷</button>
+                            </div>
                             <button
                                 type="button"
                                 data-testid="lager-excel-btn"
@@ -1440,10 +1392,61 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
                                         });
                                     }
                                 }}
-                                className="px-4 py-3 rounded-2xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-400 hover:text-white border border-emerald-500/40 text-[10px] font-black uppercase transition-all shrink-0 shadow-md"
+                                className="px-5 py-3.5 rounded-2xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-400 hover:text-white border border-emerald-500/40 text-[10px] font-black uppercase transition-all shrink-0 shadow-md"
                             >
                                 📊 Excel
                             </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2.5">
+                            {glavniTab === 'paketi' && (
+                                <div className="flex bg-theme-card p-1 rounded-2xl border border-theme-border shrink-0 overflow-x-auto custom-scrollbar">
+                                    {['U PROIZVODNJI', 'NA STANJU', 'OTPREMLJENO'].map(t => (
+                                        <button key={t} onClick={() => setSubTabPaketi(t)} className={`px-4 py-2 shrink-0 rounded-xl text-[9px] font-black uppercase transition-all ${subTabPaketi === t ? 'bg-theme-accent text-white shadow-md' : 'text-slate-500 hover:text-theme-text'}`}>{t}</button>
+                                    ))}
+                                </div>
+                            )}
+                            {glavniTab === 'trupci' && (
+                                <>
+                                    <div className="flex bg-theme-card p-1 rounded-2xl border border-theme-border shrink-0">
+                                        <button
+                                            type="button"
+                                            data-testid="trupci-view-otpremnice"
+                                            onClick={() => setTrupciViewMode('otpremnice')}
+                                            className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${trupciViewMode === 'otpremnice' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:text-theme-text'}`}
+                                        >
+                                            📋 Po Otpremnicama
+                                        </button>
+                                        <button
+                                            type="button"
+                                            data-testid="trupci-view-pojedinacno"
+                                            onClick={() => setTrupciViewMode('pojedinacno')}
+                                            className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${trupciViewMode === 'pojedinacno' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:text-theme-text'}`}
+                                        >
+                                            🪵 Pojedinačno
+                                        </button>
+                                    </div>
+                                    {isSuperadmin && (
+                                        <div className="flex bg-theme-card p-1 rounded-2xl border border-theme-border shrink-0 overflow-x-auto custom-scrollbar">
+                                            {[
+                                                ['AKTIVNI', `Aktivni${brojOtvorenihTrupacaLive > 0 ? ` (+${brojOtvorenihTrupacaLive} live)` : ''}`],
+                                                ['U_TOKU', `⏳ U toku (${brojOtvorenihTrupacaLive})`],
+                                                ['ZAKLJUCENI', 'Zaključeni'],
+                                                ['SVE', 'Sve (i prorezano)'],
+                                            ].map(([val, lbl]) => (
+                                                <button
+                                                    key={val}
+                                                    type="button"
+                                                    onClick={() => setTrupciStatusFilter(val)}
+                                                    className={`px-3.5 py-2 shrink-0 rounded-xl text-[10px] font-black uppercase transition-all ${trupciStatusFilter === val ? (val === 'U_TOKU' ? 'bg-amber-500 text-black shadow-md' : 'bg-theme-accent text-white shadow-md') : 'text-slate-400 hover:text-theme-text'}`}
+                                                >
+                                                    {lbl}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </>
+                            )}
                         </div>
                     </div>
 
