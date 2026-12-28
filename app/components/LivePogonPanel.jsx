@@ -173,7 +173,7 @@ export default function LivePogonPanel({ user, onOpenTrupac = null, onCountsChan
                 safe(supabase.from('trupci').select('*').order('created_at', { ascending: false }).limit(30)),
                 safe(supabase.from('prorez_log').select('*').order('created_at', { ascending: false }).limit(30)),
                 safe(supabase.from('paketi').select('*').order('created_at', { ascending: false }).limit(30)),
-                safe(supabase.from('dnevnik_masine').select('*').order('created_at', { ascending: false }).limit(20)),
+                safe(supabase.from('dnevnik_masine').select('*').order('datum', { ascending: false }).limit(20)),
                 safe(supabase.from('ponude').select('id, kupac_naziv, datum, ukupno_sa_pdv, valuta, status, snimio_korisnik, rn_modifikovan').order('datum', { ascending: false }).limit(25)),
                 safe(supabase.from('radni_nalozi').select('id, kupac_naziv, broj_ponude, datum, status, tip_naloga, modifikovan, snimio_korisnik').order('datum', { ascending: false }).limit(25)),
                 safe(supabase.from('raspored_proizvodnje').select('*').order('created_at', { ascending: false }).limit(25)),
