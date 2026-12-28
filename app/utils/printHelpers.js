@@ -1,6 +1,6 @@
 import { supabase } from './supabaseClient';
 import { toast } from 'sonner';
-import { toLocalIso, escapeHtml, prikazDatumaBHS, formatirajHtmlBHS } from './dateHelpers';
+import { toLocalIso, escapeHtml, prikazDatumaBHS, formatirajHtmlBHS, formatBrojBHS } from './dateHelpers';
 
 export const POSTAVKE = {
     imeAplikacije: "TTM DOO ERP",
@@ -466,11 +466,11 @@ export const printDeklaracijaPaketa = async (paketId, items, vezniDokument = '')
 
         return `
             <div class="row">
-                <div class="col"><div class="lbl-wrap"><span class="lbl">Thickness (cm)</span></div><div class="box">${escapeHtml(item.debljina)}</div></div>
-                <div class="col"><div class="lbl-wrap"><span class="lbl">Width (cm)</span></div><div class="box">${escapeHtml(item.sirina)}</div></div>
-                <div class="col"><div class="lbl-wrap"><span class="lbl">Length (cm)</span></div><div class="box">${escapeHtml(item.duzina)}</div></div>
-                <div class="col"><div class="lbl-wrap"><span class="lbl">PCS</span></div><div class="box">${pcs}</div></div>
-                <div class="col"><div class="lbl-wrap"><span class="lbl">Volume (m³)</span></div><div class="box">${escapeHtml(item.kolicina_final)}</div></div>
+                <div class="col"><div class="lbl-wrap"><span class="lbl">Thickness (cm)</span></div><div class="box">${escapeHtml(formatBrojBHS(v, 2, { minDecimale: 0 }))}</div></div>
+                <div class="col"><div class="lbl-wrap"><span class="lbl">Width (cm)</span></div><div class="box">${escapeHtml(formatBrojBHS(s, 2, { minDecimale: 0 }))}</div></div>
+                <div class="col"><div class="lbl-wrap"><span class="lbl">Length (cm)</span></div><div class="box">${escapeHtml(formatBrojBHS(d, 2, { minDecimale: 0 }))}</div></div>
+                <div class="col"><div class="lbl-wrap"><span class="lbl">PCS</span></div><div class="box">${escapeHtml(formatBrojBHS(pcs, 0, { minDecimale: 0 }))}</div></div>
+                <div class="col"><div class="lbl-wrap"><span class="lbl">Volume (m³)</span></div><div class="box">${escapeHtml(formatBrojBHS(parseFloat(item.kolicina_final || 0), 3, { minDecimale: 3 }))}</div></div>
             </div>
         `;
     }).join('');
@@ -538,7 +538,7 @@ export const printDeklaracijaPaketa = async (paketId, items, vezniDokument = '')
                         <div class="col"><span class="lbl">Wood Type</span><div class="box">${woodType}</div></div>
                         <div class="col"><span class="lbl">MC</span><div class="box">8-11%</div></div>
                         <div class="col"><span class="lbl">Quality</span><div class="box">A/B</div></div>
-                        <div class="col"><span class="lbl">Total Length (m)</span><div class="box">${Math.round(totalLengthM)}</div></div>
+                        <div class="col"><span class="lbl">Total Length (m)</span><div class="box">${escapeHtml(formatBrojBHS(Math.round(totalLengthM), 0, { minDecimale: 0 }))}</div></div>
                     </div>
                     ${redoviStavki}
                 </div>
@@ -598,8 +598,8 @@ export const printFaznaDeklaracijaPaketa = async (paketId, stavke, rn, masina, t
         <tr>
             <td style="font-weight: bold; border-bottom: 1px solid #cbd5e1; padding: 6px;">${i+1}.</td>
             <td style="border-bottom: 1px solid #cbd5e1; padding: 6px;"><b style="font-size: 16px;">${escapeHtml(s.sifra_proizvoda || s.naziv_proizvoda)}</b></td>
-            <td style="border-bottom: 1px solid #cbd5e1; padding: 6px; font-weight: 900; font-size: 20px;">${escapeHtml(s.debljina)}x${escapeHtml(s.sirina)}x${escapeHtml(s.duzina)} cm</td>
-            <td style="text-align: right; border-bottom: 1px solid #cbd5e1; padding: 6px; font-size: 24px; font-weight: 900; color: #d97706;">${escapeHtml(s.kolicina_final)} <span style="font-size: 14px; color: #475569;">m³</span></td>
+            <td style="border-bottom: 1px solid #cbd5e1; padding: 6px; font-weight: 900; font-size: 20px;">${escapeHtml(formatBrojBHS(parseFloat(s.debljina || 0), 2, { minDecimale: 0 }))}x${escapeHtml(formatBrojBHS(parseFloat(s.sirina || 0), 2, { minDecimale: 0 }))}x${escapeHtml(formatBrojBHS(parseFloat(s.duzina || 0), 2, { minDecimale: 0 }))} cm</td>
+            <td style="text-align: right; border-bottom: 1px solid #cbd5e1; padding: 6px; font-size: 24px; font-weight: 900; color: #d97706;">${escapeHtml(formatBrojBHS(parseFloat(s.kolicina_final || 0), 3, { minDecimale: 3 }))} <span style="font-size: 14px; color: #475569;">m³</span></td>
         </tr>
     `).join('');
 

@@ -10,7 +10,7 @@ import {
     ComposedChart,
     XAxis, YAxis, CartesianGrid, Tooltip, Legend, LabelList, Label,
 } from 'recharts';
-import { SlidersHorizontal, Maximize2, Minimize2, Printer, RotateCcw, Check, BarChart3, TrendingUp, PieChart as PieIcon, Activity, Layers, AlignLeft } from 'lucide-react';
+import { SlidersHorizontal, Maximize2, Minimize2, Printer, RotateCcw, Check, BarChart3, TrendingUp, PieChart as PieIcon, Activity, Layers, AlignLeft, X } from 'lucide-react';
 import { supabase } from '../utils/supabaseClient';
 import { printDokument } from '../utils/printHelpers';
 import { escapeHtml, formatBrojBHS, prikazDatumaBHS, toLocalIso } from '../utils/dateHelpers';
@@ -266,8 +266,11 @@ export default function SmartChart({
         return mergeSavedCfg(saved);
     });
     const [showDataMenu, setShowDataMenu] = useState(false);
+    const [anchorRect, setAnchorRect] = useState(null);
+    const [isMobileViewport, setIsMobileViewport] = useState(false);
     const [isExpanded, setIsExpanded] = useState(false);
     const menuRef = useRef(null);
+    const popoverRef = useRef(null);
 
     useEffect(() => {
         syncRemotePrefsOnce();
@@ -289,11 +292,29 @@ export default function SmartChart({
 
     useEffect(() => {
         if (!showDataMenu) return;
+        const updateViewport = () => {
+            if (typeof window !== 'undefined') setIsMobileViewport(window.innerWidth < 640);
+        };
+        updateViewport();
         const onOut = (e) => {
-            if (menuRef.current && !menuRef.current.contains(e.target)) setShowDataMenu(false);
+            if (popoverRef.current && popoverRef.current.contains(e.target)) return;
+            if (e.target?.closest && e.target.closest('[data-testid="smartchart-data-btn"]')) return;
+            setShowDataMenu(false);
+        };
+        const onKey = (e) => {
+            if (e.key === 'Escape') setShowDataMenu(false);
+        };
+        const onScrollOrResize = () => {
+            updateViewport();
         };
         document.addEventListener('mousedown', onOut);
-        return () => document.removeEventListener('mousedown', onOut);
+        window.addEventListener('keydown', onKey);
+        window.addEventListener('resize', onScrollOrResize);
+        return () => {
+            document.removeEventListener('mousedown', onOut);
+            window.removeEventListener('keydown', onKey);
+            window.removeEventListener('resize', onScrollOrResize);
+        };
     }, [showDataMenu]);
 
     const updateCfg = (patch) => {
@@ -414,14 +435,18 @@ export default function SmartChart({
                 const pieData = allZero
                     ? [{ name: 'Nema prometa u periodu', value: 1, fill: printMode ? '#cbd5e1' : '#334155', raw: null }]
                     : rawPieData;
-                const outerR = printMode ? Math.min(chartW, chartH) * 0.31 : (cfg.showValues ? '68%' : '82%');
-                const innerR = type === 'donut' ? (printMode ? Math.min(chartW, chartH) * 0.17 : (cfg.showValues ? '44%' : '54%')) : 0;
+                const isNarrowMobile = !printMode && typeof window !== 'undefined' && window.innerWidth < 520;
+                const outerR = printMode ? Math.min(chartW, chartH) * 0.31 : (cfg.showValues ? (isNarrowMobile || compact ? '56%' : '68%') : '82%');
+                const innerR = type === 'donut' ? (printMode ? Math.min(chartW, chartH) * 0.17 : (cfg.showValues ? (isNarrowMobile || compact ? '35%' : '44%') : '54%')) : 0;
                 const renderPieLabel = ({ name, value, percent, cx, cy, midAngle, outerRadius }) => {
                     if (!cfg.showValues || allZero || percent < 0.05) return null;
                     const RADIAN = Math.PI / 180;
-                    const radius = Number(outerRadius || 60) + (printMode ? 11 : 14);
+                    const radius = Number(outerRadius || 60) + (printMode ? 11 : (isNarrowMobile ? 9 : 14));
                     const x = cx + radius * Math.cos(-midAngle * RADIAN);
                     const y = cy + radius * Math.sin(-midAngle * RADIAN);
+                    const labelText = isNarrowMobile || compact
+                        ? `${formatBroj(value)}`
+                        : `${formatBroj(value, primarySeries.unit)} (${(percent * 100).toFixed(0)}%)`;
                     return (
                         <text
                             x={x}
@@ -429,10 +454,10 @@ export default function SmartChart({
                             fill={valueLabelFill}
                             textAnchor={x > cx ? 'start' : 'end'}
                             dominantBaseline="central"
-                            fontSize={printMode ? 7.5 : 9.5}
+                            fontSize={printMode ? 7.5 : (isNarrowMobile ? 8.5 : 9.5)}
                             fontWeight="800"
                         >
-                            {`${formatBroj(value, primarySeries.unit)} (${(percent * 100).toFixed(0)}%)`}
+                            {labelText}
                         </text>
                     );
                 };
@@ -694,9 +719,9 @@ export default function SmartChart({
                 )}
             </div>
 
-            <div className="flex items-center gap-1 flex-wrap">
+            <div className="flex items-center gap-1 flex-wrap max-w-full">
                 {/* Brzi izbor tipa dijagrama */}
-                <div className="flex items-center bg-theme-panel/80 border border-theme-border rounded-xl p-0.5 gap-0.5">
+                <div className="flex items-center bg-theme-panel/80 border border-theme-border rounded-xl p-0.5 gap-0.5 max-w-full overflow-x-auto custom-scrollbar">
                     {availableTypes.map((t) => {
                         const Icon = t.icon;
                         const active = (cfg.type || defaultType) === t.id;
@@ -707,7 +732,7 @@ export default function SmartChart({
                                 data-testid={`smartchart-type-${t.id}`}
                                 onClick={() => updateCfg({ type: t.id })}
                                 title={`Prikaz: ${t.label}`}
-                                className={`px-2 py-1 rounded-lg text-[9px] font-black uppercase flex items-center gap-1 transition-all ${
+                                className={`px-2 py-1 rounded-lg text-[9px] font-black uppercase flex items-center gap-1 shrink-0 transition-all ${
                                     active
                                         ? 'bg-theme-accent text-white shadow-sm'
                                         : 'text-theme-muted hover:text-theme-text hover:bg-theme-card'
@@ -726,7 +751,7 @@ export default function SmartChart({
                     data-testid="smartchart-values-btn"
                     onClick={() => updateCfg({ showValues: !cfg.showValues })}
                     title="Prikaži ili sakrij tačne količine na grafikonu"
-                    className={`px-2 py-1.5 rounded-xl border text-[9px] font-black uppercase transition-all ${
+                    className={`px-2 py-1.5 rounded-xl border text-[9px] font-black uppercase transition-all shrink-0 ${
                         cfg.showValues
                             ? 'bg-emerald-600/20 text-emerald-400 border-emerald-500/40'
                             : 'bg-theme-panel border-theme-border text-theme-muted hover:text-theme-text'
@@ -735,12 +760,17 @@ export default function SmartChart({
                     {cfg.showValues ? '✓ 123' : '123'}
                 </button>
 
-                {/* Dugme za izbor PODATAKA (serije, kategorije, Top-N, sortiranje) */}
-                <div className="relative" ref={menuRef}>
+                {/* Dugme za izbor PODATAKA (serije, kategorije, Top-N, sortiranje) — otvara Portal izvan overflow-hidden kartice! */}
+                <div className="relative shrink-0" ref={menuRef}>
                     <button
                         type="button"
                         data-testid="smartchart-data-btn"
-                        onClick={() => setShowDataMenu((v) => !v)}
+                        onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            if (typeof window !== 'undefined') setIsMobileViewport(window.innerWidth < 640);
+                            setAnchorRect(rect);
+                            setShowDataMenu((v) => !v);
+                        }}
                         title="Odaberi koje podatke dijagram prikazuje"
                         className={`px-2.5 py-1.5 rounded-xl border text-[9px] font-black uppercase flex items-center gap-1 transition-all ${
                             showDataMenu || (cfg.hiddenCategories?.length > 0) || cfg.topN > 0 || cfg.sort !== 'default'
@@ -751,130 +781,6 @@ export default function SmartChart({
                         <SlidersHorizontal size={11} />
                         <span>Podaci</span>
                     </button>
-
-                    {showDataMenu && (
-                        <div
-                            data-testid="smartchart-data-popover"
-                            className="absolute right-0 top-[115%] w-72 max-w-[85vw] bg-theme-card border-2 border-theme-border rounded-2xl shadow-2xl p-3.5 z-[6000] space-y-3 text-left"
-                        >
-                            <div className="flex items-center justify-between border-b border-theme-border pb-2">
-                                <span className="text-[10px] font-black uppercase text-theme-text">⚙️ Podešavanje podataka</span>
-                                <button
-                                    type="button"
-                                    onClick={() => updateCfg({ ...defaultCfg })}
-                                    className="text-[9px] font-black uppercase text-theme-muted hover:text-theme-accent flex items-center gap-1"
-                                >
-                                    <RotateCcw size={10} /> Reset
-                                </button>
-                            </div>
-
-                            {/* Serije (metrike) */}
-                            {normalizedSeries.length > 1 && (
-                                <div>
-                                    <span className="text-[9px] font-black uppercase text-theme-muted block mb-1.5">Prikazane metrike / serije:</span>
-                                    <div className="flex flex-wrap gap-1.5">
-                                        {normalizedSeries.map((s) => {
-                                            const active = activeSeriesList.some((as) => as.key === s.key);
-                                            return (
-                                                <button
-                                                    key={s.key}
-                                                    type="button"
-                                                    onClick={() => toggleSeries(s.key)}
-                                                    className={`px-2 py-1 rounded-lg text-[9px] font-black uppercase border flex items-center gap-1 transition-all ${
-                                                        active ? 'bg-theme-panel border-theme-accent text-theme-text' : 'bg-theme-card border-theme-border text-theme-muted opacity-50'
-                                                    }`}
-                                                >
-                                                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: s.color }} />
-                                                    {s.name}
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Top-N & Sortiranje */}
-                            <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                    <span className="text-[9px] font-black uppercase text-theme-muted block mb-1">Broj stavki:</span>
-                                    <select
-                                        value={cfg.topN || 0}
-                                        onChange={(e) => updateCfg({ topN: Number(e.target.value) })}
-                                        className="w-full bg-theme-panel border border-theme-border rounded-lg p-1.5 text-[10px] font-black text-theme-text outline-none"
-                                    >
-                                        <option value={0}>Sve ({allCategoryNames.length})</option>
-                                        <option value={5}>Top 5</option>
-                                        <option value={8}>Top 8</option>
-                                        <option value={12}>Top 12</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <span className="text-[9px] font-black uppercase text-theme-muted block mb-1">Sortiranje:</span>
-                                    <select
-                                        value={cfg.sort || 'default'}
-                                        onChange={(e) => updateCfg({ sort: e.target.value })}
-                                        className="w-full bg-theme-panel border border-theme-border rounded-lg p-1.5 text-[10px] font-black text-theme-text outline-none"
-                                    >
-                                        <option value="default">Originalno</option>
-                                        <option value="desc">Najveće ↓</option>
-                                        <option value="asc">Najmanje ↑</option>
-                                    </select>
-                                </div>
-                            </div>
-
-                            {/* Opcije prikaza */}
-                            <div className="flex gap-2">
-                                <button
-                                    type="button"
-                                    onClick={() => updateCfg({ showValues: !cfg.showValues })}
-                                    className={`flex-1 py-1.5 rounded-lg text-[9px] font-black uppercase border ${cfg.showValues ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-theme-panel text-theme-muted border-theme-border'}`}
-                                >
-                                    {cfg.showValues ? '✓ Brojevi' : '+ Brojevi'}
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => updateCfg({ showLegend: !cfg.showLegend })}
-                                    className={`flex-1 py-1.5 rounded-lg text-[9px] font-black uppercase border ${cfg.showLegend ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-theme-panel text-theme-muted border-theme-border'}`}
-                                >
-                                    {cfg.showLegend ? '✓ Legenda' : '+ Legenda'}
-                                </button>
-                            </div>
-
-                            {/* Izbor pojedinačnih stavki / kategorija */}
-                            {allCategoryNames.length > 0 && (
-                                <div>
-                                    <div className="flex items-center justify-between mb-1">
-                                        <span className="text-[9px] font-black uppercase text-theme-muted">Stavke na dijagramu:</span>
-                                        {cfg.hiddenCategories?.length > 0 && (
-                                            <button type="button" onClick={() => updateCfg({ hiddenCategories: [] })} className="text-[8px] font-black uppercase text-theme-accent hover:underline">
-                                                Prikaži sve
-                                            </button>
-                                        )}
-                                    </div>
-                                    <div className="max-h-36 overflow-y-auto custom-scrollbar space-y-1 pr-1">
-                                        {allCategoryNames.map((cat) => {
-                                            const visible = !(cfg.hiddenCategories || []).includes(cat);
-                                            return (
-                                                <button
-                                                    key={cat}
-                                                    type="button"
-                                                    onClick={() => toggleCategory(cat)}
-                                                    className={`w-full flex items-center justify-between px-2 py-1 rounded-lg text-[10px] font-bold transition-colors ${
-                                                        visible ? 'bg-theme-panel text-theme-text' : 'bg-theme-card text-theme-muted line-through opacity-50'
-                                                    }`}
-                                                >
-                                                    <span className="truncate pr-2">{cat || '(prazno)'}</span>
-                                                    <span className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${visible ? 'bg-emerald-600 text-white' : 'border border-theme-border'}`}>
-                                                        {visible && <Check size={10} />}
-                                                    </span>
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                    )}
                 </div>
 
                 {/* Direktno printanje ovog dijagrama */}
@@ -899,6 +805,205 @@ export default function SmartChart({
             </div>
         </div>
     );
+
+    const dataMenuModal = showDataMenu && typeof document !== 'undefined' ? createPortal(
+        (() => {
+            const popW = 300;
+            let desktopStyle = {};
+            if (!isMobileViewport && anchorRect && typeof window !== 'undefined') {
+                const vw = window.innerWidth;
+                const vh = window.innerHeight;
+                const left = Math.max(12, Math.min(vw - popW - 12, anchorRect.right - popW));
+                const spaceBelow = vh - anchorRect.bottom - 16;
+                const openAbove = spaceBelow < 280 && anchorRect.top > spaceBelow;
+                desktopStyle = openAbove
+                    ? { position: 'fixed', left: `${left}px`, bottom: `${Math.max(12, vh - anchorRect.top + 8)}px`, width: `${popW}px`, maxHeight: `${Math.min(460, anchorRect.top - 20)}px` }
+                    : { position: 'fixed', left: `${left}px`, top: `${Math.min(vh - 180, anchorRect.bottom + 8)}px`, width: `${popW}px`, maxHeight: `${Math.max(220, Math.min(460, spaceBelow))}px` };
+            }
+
+            const innerContent = (
+                <div
+                    ref={popoverRef}
+                    data-testid="smartchart-data-popover"
+                    style={isMobileViewport ? undefined : desktopStyle}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`${
+                        isMobileViewport
+                            ? 'w-[calc(100vw-24px)] max-w-sm max-h-[82vh]'
+                            : 'z-[10085]'
+                    } overflow-y-auto custom-scrollbar bg-theme-card border-2 border-theme-border rounded-2xl shadow-2xl p-4 space-y-3.5 text-left`}
+                >
+                    <div className="flex items-center justify-between border-b border-theme-border pb-2.5">
+                        <span className="text-[11px] font-black uppercase text-theme-text truncate pr-2">
+                            ⚙️ Podešavanje dijagrama
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                            <button
+                                type="button"
+                                onClick={() => updateCfg({ ...defaultCfg })}
+                                className="text-[9px] font-black uppercase text-theme-muted hover:text-theme-accent flex items-center gap-1 px-2 py-1 rounded-lg bg-theme-panel border border-theme-border"
+                            >
+                                <RotateCcw size={10} /> Reset
+                            </button>
+                            <button
+                                type="button"
+                                aria-label="Zatvori podešavanje podataka"
+                                onClick={() => setShowDataMenu(false)}
+                                className="p-1 rounded-lg bg-theme-panel border border-theme-border text-theme-muted hover:text-red-400"
+                            >
+                                <X size={14} />
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Tip dijagrama (posebno praktično na mobitelu da su sve opcije na jednom mjestu!) */}
+                    <div>
+                        <span className="text-[9px] font-black uppercase text-theme-muted block mb-1.5">Tip prikaza:</span>
+                        <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+                            {availableTypes.map((t) => {
+                                const Icon = t.icon;
+                                const active = (cfg.type || defaultType) === t.id;
+                                return (
+                                    <button
+                                        key={t.id}
+                                        type="button"
+                                        onClick={() => updateCfg({ type: t.id })}
+                                        className={`px-2 py-1.5 rounded-xl text-[9px] font-black uppercase border flex items-center justify-center gap-1 transition-all ${
+                                            active
+                                                ? 'bg-theme-accent text-white border-theme-accent shadow-sm'
+                                                : 'bg-theme-panel text-theme-muted border-theme-border hover:text-theme-text'
+                                        }`}
+                                    >
+                                        <Icon size={11} />
+                                        <span>{t.short}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    {/* Serije (metrike) */}
+                    {normalizedSeries.length > 1 && (
+                        <div>
+                            <span className="text-[9px] font-black uppercase text-theme-muted block mb-1.5">Prikazane metrike / serije:</span>
+                            <div className="flex flex-wrap gap-1.5">
+                                {normalizedSeries.map((s) => {
+                                    const active = activeSeriesList.some((as) => as.key === s.key);
+                                    return (
+                                        <button
+                                            key={s.key}
+                                            type="button"
+                                            onClick={() => toggleSeries(s.key)}
+                                            className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase border flex items-center gap-1.5 transition-all ${
+                                                active ? 'bg-theme-panel border-theme-accent text-theme-text' : 'bg-theme-card border-theme-border text-theme-muted opacity-50'
+                                            }`}
+                                        >
+                                            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: s.color }} />
+                                            {s.name}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Top-N & Sortiranje */}
+                    <div className="grid grid-cols-2 gap-2">
+                        <div>
+                            <span className="text-[9px] font-black uppercase text-theme-muted block mb-1">Broj stavki:</span>
+                            <select
+                                value={cfg.topN || 0}
+                                onChange={(e) => updateCfg({ topN: Number(e.target.value) })}
+                                className="w-full bg-theme-panel border border-theme-border rounded-lg p-2 text-[10px] font-black text-theme-text outline-none"
+                            >
+                                <option value={0}>Sve ({allCategoryNames.length})</option>
+                                <option value={5}>Top 5</option>
+                                <option value={8}>Top 8</option>
+                                <option value={12}>Top 12</option>
+                            </select>
+                        </div>
+                        <div>
+                            <span className="text-[9px] font-black uppercase text-theme-muted block mb-1">Sortiranje:</span>
+                            <select
+                                value={cfg.sort || 'default'}
+                                onChange={(e) => updateCfg({ sort: e.target.value })}
+                                className="w-full bg-theme-panel border border-theme-border rounded-lg p-2 text-[10px] font-black text-theme-text outline-none"
+                            >
+                                <option value="default">Originalno</option>
+                                <option value="desc">Najveće ↓</option>
+                                <option value="asc">Najmanje ↑</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    {/* Opcije prikaza */}
+                    <div className="flex gap-2">
+                        <button
+                            type="button"
+                            onClick={() => updateCfg({ showValues: !cfg.showValues })}
+                            className={`flex-1 py-2 rounded-xl text-[10px] font-black uppercase border ${cfg.showValues ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-theme-panel text-theme-muted border-theme-border'}`}
+                        >
+                            {cfg.showValues ? '✓ Količine' : '+ Količine'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => updateCfg({ showLegend: !cfg.showLegend })}
+                            className={`flex-1 py-2 rounded-xl text-[10px] font-black uppercase border ${cfg.showLegend ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-theme-panel text-theme-muted border-theme-border'}`}
+                        >
+                            {cfg.showLegend ? '✓ Legenda' : '+ Legenda'}
+                        </button>
+                    </div>
+
+                    {/* Izbor pojedinačnih stavki / kategorija */}
+                    {allCategoryNames.length > 0 && (
+                        <div>
+                            <div className="flex items-center justify-between mb-1">
+                                <span className="text-[9px] font-black uppercase text-theme-muted">Stavke na dijagramu:</span>
+                                {cfg.hiddenCategories?.length > 0 && (
+                                    <button type="button" onClick={() => updateCfg({ hiddenCategories: [] })} className="text-[9px] font-black uppercase text-theme-accent hover:underline">
+                                        Prikaži sve
+                                    </button>
+                                )}
+                            </div>
+                            <div className="max-h-40 overflow-y-auto custom-scrollbar space-y-1 pr-1">
+                                {allCategoryNames.map((cat) => {
+                                    const visible = !(cfg.hiddenCategories || []).includes(cat);
+                                    return (
+                                        <button
+                                            key={cat}
+                                            type="button"
+                                            onClick={() => toggleCategory(cat)}
+                                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[10px] font-bold transition-colors ${
+                                                visible ? 'bg-theme-panel text-theme-text' : 'bg-theme-card text-theme-muted line-through opacity-50'
+                                            }`}
+                                        >
+                                            <span className="truncate pr-2">{cat || '(prazno)'}</span>
+                                            <span className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${visible ? 'bg-emerald-600 text-white' : 'border border-theme-border'}`}>
+                                                {visible && <Check size={10} />}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+
+            if (isMobileViewport) {
+                return (
+                    <div
+                        onClick={() => setShowDataMenu(false)}
+                        className="fixed inset-0 z-[10085] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 animate-in fade-in"
+                    >
+                        {innerContent}
+                    </div>
+                );
+            }
+            return innerContent;
+        })(),
+        document.body
+    ) : null;
 
     const expandedModal = isExpanded && typeof document !== 'undefined' ? createPortal(
         <div
@@ -934,6 +1039,7 @@ export default function SmartChart({
                 )}
             </div>
             {expandedModal}
+            {dataMenuModal}
         </div>
     );
 }
