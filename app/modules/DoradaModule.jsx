@@ -1250,7 +1250,11 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
             } else if (autoSelectEdit) {
                 aktivirajStavkuDorade(rows[0], ucitaneRnStavke, 'dodaj', fokusiraj);
             }
-        } else if (autoSelectEdit) {
+        } else {
+            if (activeEditItem || autoSelectEdit) {
+                setForm({ naziv: '', debljina: '', sirina: '', duzina: '', kolicina_ulaz: '', jm: 'kom', rn_jm: 'm3', rn_stavka_id: null, naruceno: 0, napravljeno: 0 });
+                setOdabraneOznake([]);
+            }
             setActiveEditItem(null);
             setUpdateMode('dodaj');
         }
@@ -1509,7 +1513,9 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
     }, [form.kolicina_ulaz, form.jm, form.debljina, form.sirina, form.duzina]);
 
     const aktivnaNormaDorada = useMemo(() => {
-        const stId = form.rn_stavka_id || activeEditItem?.stavka_id || izlazPackageItems[0]?.stavka_id || null;
+        const uNovojDrugojDimenziji = !activeEditItem && izlazPackageItems.length > 0 && !form.rn_stavka_id && !form.naziv;
+        if (uNovojDrugojDimenziji) return null;
+        const stId = form.rn_stavka_id || activeEditItem?.stavka_id || (activeEditItem ? izlazPackageItems[0]?.stavka_id : null) || null;
         let rnSt = stId ? rnStavke.find(s => s.id === stId) : null;
         if (!rnSt && rnStavke.length > 0 && (form.naziv || activeEditItem?.naziv_proizvoda)) {
             const trNaziv = form.naziv || activeEditItem?.naziv_proizvoda;
@@ -2201,10 +2207,22 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                                                         </div>
                                                         <button
                                                             type="button"
+                                                            data-testid="dorada-druga-dim-btn"
                                                             onClick={() => {
                                                                 setActiveEditItem(null);
                                                                 setUpdateMode('dodaj');
-                                                                setForm(prev => ({ ...prev, kolicina_ulaz: '' }));
+                                                                setForm(prev => ({
+                                                                    ...prev,
+                                                                    naziv: '',
+                                                                    debljina: '',
+                                                                    sirina: '',
+                                                                    duzina: '',
+                                                                    kolicina_ulaz: '',
+                                                                    rn_stavka_id: null,
+                                                                    naruceno: 0,
+                                                                    napravljeno: 0,
+                                                                }));
+                                                                setOdabraneOznake([]);
                                                             }}
                                                             className="shrink-0 text-sky-300 hover:text-white text-[9px] font-black uppercase bg-sky-500/15 hover:bg-sky-600 border border-sky-500/35 px-2.5 py-1.5 rounded-lg transition-all"
                                                         >
@@ -2271,7 +2289,22 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                                                             poljaZaPretragu={['sifra', 'naziv']} 
                                                             value={form.naziv}
                                                             onChange={(val) => setForm(prev => ({ ...prev, naziv: val }))}
-                                                            onSelect={(k) => { setForm(prev => ({ ...prev, naziv: k.naziv, debljina: k.visina, sirina: k.sirina, duzina: k.duzina, jm: 'kom' })); }}
+                                                            onSelect={(k) => {
+                                                                const rnMatch = rnStavke.find(rs => rs.sifra_proizvoda === k.sifra || rs.naziv_proizvoda === k.naziv);
+                                                                setForm(prev => ({
+                                                                    ...prev,
+                                                                    naziv: k.naziv,
+                                                                    debljina: k.visina,
+                                                                    sirina: k.sirina,
+                                                                    duzina: k.duzina,
+                                                                    jm: rnMatch?.jmUnos || 'kom',
+                                                                    rn_jm: rnMatch?.jm || prev.rn_jm || 'm3',
+                                                                    rn_stavka_id: rnMatch?.id || null,
+                                                                    naruceno: rnMatch ? parseFloat(rnMatch.naruceno || 0).toFixed(4) : 0,
+                                                                    napravljeno: rnMatch ? parseFloat(rnMatch.napravljeno || 0).toFixed(4) : 0,
+                                                                }));
+                                                                setTimeout(() => dimRefs.kolicina.current?.focus(), 80);
+                                                            }}
                                                             placeholder="Pronađi proizvod ili unesi naziv..."
                                                             renderItem={(k) => (
                                                                 <div>

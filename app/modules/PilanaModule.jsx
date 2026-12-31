@@ -814,8 +814,12 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
             } else if (autoSelectEdit) {
                 aktivirajStavkuZaDodajOduzmi(rows[0], ucitaneRnStavke, 'dodaj', fokusiraj);
             }
-        } else if (autoSelectEdit) {
-            // Novokreirani (prazan) paket -> forma je u modu dodavanja prve stavke
+        } else {
+            // Novokreirani (prazan) paket -> forma je u modu dodavanja prve stavke (očisti prethodno otvorenu stavku ako je bila u Dodaj/Oduzmi modu)
+            if (activeEditItem || autoSelectEdit) {
+                setForm({ naziv: '', debljina: '', sirina: '', duzina: '', kolicina_ulaz: '', jm: 'kom', rn_jm: 'm3', rn_stavka_id: null, naruceno: 0 });
+                setOdabraneOznake([]);
+            }
             setActiveEditItem(null);
             setUpdateMode('dodaj');
         }
@@ -899,7 +903,9 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
 
     // Pronađi aktivnu stavku Radnog Naloga za trenutnu formu / odabrani paket (za prikaz Naručeno / Napravljeno / Još fali)
     const aktivnaNormaStavke = useMemo(() => {
-        const stId = form.rn_stavka_id || activeEditItem?.stavka_id || izlazPackageItems[0]?.stavka_id || null;
+        const uNovojDrugojDimenziji = !activeEditItem && izlazPackageItems.length > 0 && !form.rn_stavka_id && !form.naziv;
+        if (uNovojDrugojDimenziji) return null;
+        const stId = form.rn_stavka_id || activeEditItem?.stavka_id || (activeEditItem ? izlazPackageItems[0]?.stavka_id : null) || null;
         let rnSt = stId ? rnStavke.find(s => s.id === stId) : null;
         if (!rnSt && rnStavke.length > 0 && (form.naziv || activeEditItem?.naziv_proizvoda)) {
             const trNaziv = form.naziv || activeEditItem?.naziv_proizvoda;
@@ -1764,10 +1770,21 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                                                 </div>
                                                 <button
                                                     type="button"
+                                                    data-testid="pilana-druga-dim-btn"
                                                     onClick={() => {
                                                         setActiveEditItem(null);
                                                         setUpdateMode('dodaj');
-                                                        setForm(prev => ({ ...prev, kolicina_ulaz: '' }));
+                                                        setForm(prev => ({
+                                                            ...prev,
+                                                            naziv: '',
+                                                            debljina: '',
+                                                            sirina: '',
+                                                            duzina: '',
+                                                            kolicina_ulaz: '',
+                                                            rn_stavka_id: null,
+                                                            naruceno: 0,
+                                                        }));
+                                                        setOdabraneOznake([]);
                                                     }}
                                                     className="shrink-0 text-sky-300 hover:text-white text-[9px] font-black uppercase bg-sky-500/15 hover:bg-sky-600 border border-sky-500/35 px-2.5 py-1.5 rounded-lg transition-all"
                                                     title="Dodaj novu drugu dimenziju u isti paket"
@@ -1835,7 +1852,21 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                                                     poljaZaPretragu={['sifra', 'naziv']}
                                                     value={form.naziv}
                                                     onChange={(val) => setForm(prev => ({ ...prev, naziv: val }))}
-                                                    onSelect={(k) => { setForm(prev => ({ ...prev, naziv: k.naziv, debljina: k.visina, sirina: k.sirina, duzina: k.duzina, jm: 'kom' })); }}
+                                                    onSelect={(k) => {
+                                                        const rnMatch = rnStavke.find(rs => rs.sifra_proizvoda === k.sifra || rs.naziv_proizvoda === k.naziv);
+                                                        setForm(prev => ({
+                                                            ...prev,
+                                                            naziv: k.naziv,
+                                                            debljina: k.visina,
+                                                            sirina: k.sirina,
+                                                            duzina: k.duzina,
+                                                            jm: rnMatch?.jmUnos || 'kom',
+                                                            rn_jm: rnMatch?.jm || prev.rn_jm || 'm3',
+                                                            rn_stavka_id: rnMatch?.id || null,
+                                                            naruceno: rnMatch ? parseFloat(rnMatch.narucenoM3 || 0).toFixed(4) : 0,
+                                                        }));
+                                                        setTimeout(() => kolicinaInputRef.current?.focus(), 80);
+                                                    }}
                                                     placeholder="Pronađi proizvod ili unesi naziv..."
                                                     renderItem={(k) => (
                                                         <div>
