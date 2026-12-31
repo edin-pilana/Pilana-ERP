@@ -1,5 +1,6 @@
 "use client";
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { supabase } from '../utils/supabaseClient';
 import MasterHeader from '../components/MasterHeader';
 import MasterSearch, { normalizujZaPretragu } from '../components/MasterSearch';
@@ -300,6 +301,9 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
     const [izlazPackageItems, setIzlazPackageItems] = useState([]);
     const [activeEditItem, setActiveEditItem] = useState(null);
     const [updateMode, setUpdateMode] = useState('dodaj');
+    const [paketModalOpen, setPaketModalOpen] = useState(false);
+    const [prikaziStavkeUPaketu, setPrikaziStavkeUPaketu] = useState(false);
+    const [zadnjaSnimljenaAkcija, setZadnjaSnimljenaAkcija] = useState(null);
 
     const [brentista, setBrentista] = useState('');
     const [viljuskarista, setViljuskarista] = useState('');
@@ -733,6 +737,8 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         );
 
         if (postojecaUPaketu) {
+            setPaketModalOpen(true);
+            setPrikaziStavkeUPaketu(false);
             aktivirajStavkuZaDodajOduzmi(postojecaUPaketu, rnStavke, 'dodaj');
             return;
         }
@@ -747,8 +753,9 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
             naruceno: parseFloat(stavka.narucenoM3 || 0).toFixed(4)
         });
         if (stavka.predlozene_oznake && stavka.predlozene_oznake.length > 0) setOdabraneOznake(stavka.predlozene_oznake); else setOdabraneOznake([]);
-        const formElement = document.getElementById('package-form-area'); if (formElement) formElement.scrollIntoView({ behavior: 'smooth' });
-        setTimeout(() => kolicinaInputRef.current?.focus(), 180);
+        setPaketModalOpen(true);
+        setPrikaziStavkeUPaketu(false);
+        setTimeout(() => kolicinaInputRef.current?.focus(), 140);
     };
 
     // Popunjava formu i otvara "+ Dodaj / - Oduzmi" mod za odabranu stavku otvorenog paketa
@@ -778,8 +785,6 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
 
         if (fokusiraj) {
             setTimeout(() => {
-                const formElement = document.getElementById('package-form-area');
-                if (formElement) formElement.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 kolicinaInputRef.current?.focus();
             }, 120);
         }
@@ -836,11 +841,30 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         });
     }, [aktivniPaketiInfo, izlazScan]);
 
+    useEffect(() => {
+        if (!paketModalOpen) return;
+        const onKey = (e) => {
+            if (e.key === 'Escape' && !dialog.isOpen && !isScanning) {
+                setPaketModalOpen(false);
+            }
+        };
+        const prevOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        window.addEventListener('keydown', onKey);
+        return () => {
+            document.body.style.overflow = prevOverflow;
+            window.removeEventListener('keydown', onKey);
+        };
+    }, [paketModalOpen, dialog.isOpen, isScanning]);
+
     const processIzlaz = async (val) => {
         const id = val.toUpperCase().trim();
         if (!id) return;
         setIzlazDropdownOpen(false);
         setSelectedIzlazId(id);
+        setZadnjaSnimljenaAkcija(null);
+        setPrikaziStavkeUPaketu(false);
+        setPaketModalOpen(true);
         const postojiZapocet = aktivniPaketiInfo.some(p => p.id.toUpperCase() === id);
         fetchIzlaz(id, { autoSelectEdit: postojiZapocet, fokusiraj: true });
         setIzlazScan('');
@@ -1137,12 +1161,16 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         if (error) return prikaziDialog({ tip: 'greska', naslov: 'Greška', poruka: error.message, onCancel: zatvoriDialog });
 
         const editedId = activeEditItem?.id || null;
+        setZadnjaSnimljenaAkcija({
+            tekst: `${activeEditItem && updateMode === 'oduzmi' ? 'Oduzeto' : 'Dodano'} ${formatirajBrojZaJm(form.kolicina_ulaz, form.jm)} ${formatirajJmLabel(form.jm)} (${formatBrojBHS(qtyZaPaket, 3, { minDecimale: 3 })} m³)`,
+            vrijeme: timeNow,
+        });
         if (radniNalog) {
             await sinhronizujRadniNalog(radniNalog, header.masina);
             await handleNalogSelect(radniNalog);
         }
 
-        // Osvježi paket i ostani u "+ Dodaj / - Oduzmi" modu za taj otvoreni paket kako bi operater mogao odmah nastaviti unos!
+        // Opcija B: Osvježi paket, OSTANI u otvorenom skočnom Fokus Prozoru i u "+ Dodaj / - Oduzmi" modu za taj paket!
         await fetchIzlaz(selectedIzlazId, { autoSelectEdit: true, keepEditItemId: editedId, fokusiraj: false });
         ucitajSveZapoocetePakete();
         setForm(f => ({ ...f, kolicina_ulaz: '' }));
@@ -1177,7 +1205,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
 
     const zakljuciPaket = async (pid) => {
         if (izlazPackageItems.length === 0) {
-            if (selectedIzlazId === pid) setSelectedIzlazId('');
+            if (selectedIzlazId === pid) { setSelectedIzlazId(''); setPaketModalOpen(false); setZadnjaSnimljenaAkcija(null); }
             return prikaziDialog({ tip: 'info', naslov: 'Prazan Paket', poruka: `Prazan paket ${pid} je zatvoren i oslobođen.`, onCancel: zatvoriDialog });
         }
         prikaziDialog({
@@ -1196,7 +1224,12 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                     }
 
                     const stavkeZaPrint = [...izlazPackageItems];
-                    if (selectedIzlazId === pid) { setSelectedIzlazId(''); setIzlazPackageItems([]); }
+                    if (selectedIzlazId === pid) {
+                        setSelectedIzlazId('');
+                        setIzlazPackageItems([]);
+                        setPaketModalOpen(false);
+                        setZadnjaSnimljenaAkcija(null);
+                    }
                     await ucitajSveZapoocetePakete();
 
                     prikaziDialog({
@@ -1429,6 +1462,9 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                                             data-ds-selected={isSel ? 'true' : 'false'}
                                             onClick={() => {
                                                 setSelectedIzlazId(p.id);
+                                                setZadnjaSnimljenaAkcija(null);
+                                                setPrikaziStavkeUPaketu(false);
+                                                setPaketModalOpen(true);
                                                 fetchIzlaz(p.id, { autoSelectEdit: true, fokusiraj: true });
                                             }}
                                             className={`cursor-pointer flex flex-col p-4 rounded-2xl border-2 transition-all shadow-md group ${isSel ? 'bg-theme-accent border-theme-accent shadow-[0_0_20px_rgba(var(--theme-accent-rgb),0.45)] scale-[1.02]' : 'bg-theme-panel border-theme-border hover:border-theme-accent/70'}`}
@@ -1482,7 +1518,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
 
                                             <div className={`mt-auto pt-2 border-t ${isSel ? 'border-white/20' : 'border-theme-border/60'} flex items-center justify-between gap-2`}>
                                                 <span className={`text-[9px] font-black uppercase ${isSel ? 'text-white' : 'text-theme-accent group-hover:underline'}`}>
-                                                    {isSel ? '✏️ Otvoren ispod' : '➕/➖ Klikni za rad'}
+                                                    {isSel && paketModalOpen ? '✏️ Otvoren prozor' : '➕/➖ Klikni za rad'}
                                                 </span>
                                                 <div className="text-right">
                                                     {p.unesenoTekst && p.jmGrupe?.[0]?.jm !== 'm3' && (
@@ -1502,378 +1538,430 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                         </div>
                     </div>
 
-                    {selectedIzlazId && (
-                        <div id="package-form-area" data-ds="card" className="bg-theme-card animate-in zoom-in-95 space-y-6 p-6 rounded-[var(--radius-box)] border border-theme-accent/50 shadow-2xl backdrop-blur-[var(--glass-blur)]" style={legacyCardBg ? { backgroundColor: legacyCardBg } : undefined}>
-                            <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 border-b border-theme-border pb-4">
-                                <div className="min-w-0">
-                                    <h3 className="text-theme-accent font-black uppercase text-sm drop-shadow-md flex items-center gap-2 flex-wrap">
-                                        <span className="w-3 h-3 rounded-full bg-theme-accent animate-pulse"></span>
-                                        Paket u radu: <span className="text-theme-text text-xl">{selectedIzlazId}</span>
-                                        <span className={`text-[9px] px-2.5 py-0.5 rounded-full border font-black uppercase tracking-wider ${trenutniPaketZbir.brojStavki === 0 ? 'bg-sky-500/15 text-sky-400 border-sky-500/40' : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'}`}>
-                                            {trenutniPaketZbir.brojStavki === 0 ? '✨ Novokreirani paket' : `📦 ${trenutniPaketZbir.brojStavki} ${trenutniPaketZbir.brojStavki === 1 ? 'stavka' : 'stavki'}`}
-                                        </span>
-                                    </h3>
-                                </div>
-                                <button onClick={() => zakljuciPaket(selectedIzlazId)} className="bg-red-600 text-white px-5 py-3 rounded-xl text-[10px] font-black uppercase hover:bg-red-500 shadow-[0_0_15px_rgba(220,38,38,0.5)] transition-all w-full sm:w-auto shrink-0">🏁 Zaključi Paket</button>
-                            </div>
-
-                            {/* 📊 UKUPNO STANJE U PAKETU (UNESENA JM + DEFAULTNA JM m³) — RADI I ZA ZAPOČETE I ZA NOVOKREIRANE PAKETE */}
-                            <div data-testid="pilana-package-totals" className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-theme-panel p-4 rounded-2xl border border-theme-accent/40 shadow-inner">
-                                <div className="bg-theme-card/80 p-3.5 rounded-xl border border-theme-border flex flex-col justify-between">
-                                    <span className="text-[9px] text-theme-muted uppercase font-black tracking-widest">📏 Ukupno u unesenoj jedinici mjere</span>
-                                    <div className="mt-1.5 flex items-baseline justify-between gap-2 flex-wrap">
-                                        <span className="text-xl sm:text-2xl font-black text-amber-400">
-                                            {trenutniPaketZbir.unesenoTekst || `0 ${formatirajJmLabel(form.jm)}`}
-                                        </span>
-                                        {form.kolicina_ulaz && parseFloat(form.kolicina_ulaz) > 0 && (
-                                            <span className="text-[10px] font-black text-sky-400 bg-sky-500/10 px-2 py-0.5 rounded-lg border border-sky-500/30">
-                                                {activeEditItem && updateMode === 'oduzmi' ? '−' : '+'} {formatirajBrojZaJm(form.kolicina_ulaz, form.jm)} {formatirajJmLabel(form.jm)}
-                                            </span>
-                                        )}
-                                    </div>
-                                </div>
-                                <div className="bg-theme-card/80 p-3.5 rounded-xl border border-theme-border flex flex-col justify-between">
-                                    <span className="text-[9px] text-theme-muted uppercase font-black tracking-widest">📦 Ukupno u defaultnoj jedinici (m³)</span>
-                                    <div className="mt-1.5 flex items-baseline justify-between gap-2 flex-wrap">
-                                        <span className="text-xl sm:text-2xl font-black text-emerald-400">
-                                            {trenutniPaketZbir.ukupnoM3.toFixed(3)} <span className="text-sm text-theme-accent">m³</span>
-                                        </span>
-                                        {form.kolicina_ulaz && parseFloat(livePreracunM3) > 0 && (
-                                            <span className="text-[10px] font-black text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded-lg border border-emerald-500/30">
-                                                → {(activeEditItem && updateMode === 'oduzmi'
-                                                    ? Math.max(0, trenutniPaketZbir.ukupnoM3 - parseFloat(livePreracunM3))
-                                                    : trenutniPaketZbir.ukupnoM3 + parseFloat(livePreracunM3)
-                                                ).toFixed(3)} m³
-                                            </span>
-                                        )}
-                                    </div>
+                    {/* KOMPAKTNA TRAKA AKO JE PAKET ODABRAN, A SKOČNI PROZOR PRIVREMENO ZATVOREN NA X */}
+                    {selectedIzlazId && !paketModalOpen && (
+                        <div className="bg-theme-card p-4 rounded-2xl border-2 border-theme-accent/50 shadow-xl flex flex-wrap items-center justify-between gap-3 animate-in fade-in">
+                            <div className="flex items-center gap-2.5">
+                                <span className="w-2.5 h-2.5 rounded-full bg-theme-accent animate-pulse" />
+                                <div>
+                                    <span className="text-[10px] font-black uppercase text-theme-muted block">Aktivni paket u radu</span>
+                                    <span className="text-sm font-black text-theme-text font-mono">
+                                        {selectedIzlazId} • <span className="text-emerald-400">{formatBrojBHS(trenutniPaketZbir.ukupnoM3, 3, { minDecimale: 3 })} m³</span>
+                                        {trenutniPaketZbir.unesenoTekst ? <span className="text-amber-400 ml-1.5">({trenutniPaketZbir.unesenoTekst})</span> : ''}
+                                    </span>
                                 </div>
                             </div>
-
-                            {/* 📋 NARUČENO VS NAPRAVLJENO VS JOŠ FALI DO UKUPNE KOLIČINE (ZA AKTIVNI RADNI NALOG / STAVKU) */}
-                            {aktivnaNormaStavke && (
-                                <div
-                                    data-testid="pilana-norma-status"
-                                    className={`p-4 rounded-2xl border-2 shadow-inner space-y-3 ${
-                                        aktivnaNormaStavke.imaViska
-                                            ? 'bg-red-950/20 border-red-500/50'
-                                            : aktivnaNormaStavke.jeGotovo
-                                                ? 'bg-emerald-950/20 border-emerald-500/50'
-                                                : 'bg-amber-950/15 border-amber-500/45'
-                                    }`}
+                            <div className="flex items-center gap-2 w-full sm:w-auto">
+                                <button
+                                    type="button"
+                                    onClick={() => { setPaketModalOpen(true); setTimeout(() => kolicinaInputRef.current?.focus(), 100); }}
+                                    className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-theme-accent text-white font-black text-xs uppercase tracking-wider shadow hover:opacity-90"
                                 >
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <span className="text-[10px] font-black uppercase tracking-widest text-theme-text flex items-center gap-1.5">
-                                            📋 Norma naloga {aktivnaNormaStavke.rnId ? `(${aktivnaNormaStavke.rnId}${aktivnaNormaStavke.kupac ? ` • ${aktivnaNormaStavke.kupac}` : ''})` : ''}
-                                        </span>
-                                        <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-theme-card border border-theme-border text-theme-accent">
-                                            Realizacija: {aktivnaNormaStavke.procenat}%
-                                        </span>
-                                    </div>
+                                    ✏️ Otvori prozor paketa
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => zakljuciPaket(selectedIzlazId)}
+                                    className="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase shadow"
+                                >
+                                    🏁 Zaključi
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
-                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                                        <div className="bg-theme-card/85 p-3 rounded-xl border border-theme-border">
-                                            <span className="text-[9px] font-black uppercase text-theme-muted block">Naručeno ukupno</span>
-                                            <p className="text-lg font-black font-mono text-theme-text mt-0.5">
-                                                {formatirajBrojZaJm(aktivnaNormaStavke.narucenoPrikaz, aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)}
-                                            </p>
-                                            {aktivnaNormaStavke.prikazJm !== 'm3' && (
-                                                <span className="text-[10px] font-mono font-bold text-theme-muted">
-                                                    = {formatBrojBHS(aktivnaNormaStavke.narucenoM3, 3, { minDecimale: 3 })} m³
-                                                </span>
-                                            )}
-                                        </div>
-
-                                        <div className="bg-theme-card/85 p-3 rounded-xl border border-emerald-500/30">
-                                            <span className="text-[9px] font-black uppercase text-emerald-400 block">Napravljeno na nalogu</span>
-                                            <p className="text-lg font-black font-mono text-emerald-400 mt-0.5">
-                                                {formatirajBrojZaJm(aktivnaNormaStavke.napravljenoPrikaz, aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)}
-                                            </p>
-                                            {aktivnaNormaStavke.prikazJm !== 'm3' && (
-                                                <span className="text-[10px] font-mono font-bold text-theme-muted">
-                                                    = {formatBrojBHS(aktivnaNormaStavke.napravljenoM3, 3, { minDecimale: 3 })} m³
-                                                </span>
-                                            )}
-                                        </div>
-
-                                        <div className={`p-3 rounded-xl border-2 ${
-                                            aktivnaNormaStavke.imaViska
-                                                ? 'bg-red-950/35 border-red-500/60'
-                                                : aktivnaNormaStavke.jeGotovo
-                                                    ? 'bg-emerald-950/35 border-emerald-500/60'
-                                                    : 'bg-amber-950/30 border-amber-500/60'
-                                        }`}>
-                                            <span className={`text-[9px] font-black uppercase block ${
-                                                aktivnaNormaStavke.imaViska ? 'text-red-400' : aktivnaNormaStavke.jeGotovo ? 'text-emerald-400' : 'text-amber-400'
-                                            }`}>
-                                                {aktivnaNormaStavke.imaViska ? '⚠️ Prekoračeno (Višak)' : '⏳ Još fali do ukupne količine'}
+                    {/* 🚀 SKOČNI FOKUS PROZOR PAKETA (0 SKROLANJA NA TELEFONU, OSTAJE OTVOREN PO OPCIJI B) */}
+                    {selectedIzlazId && paketModalOpen && typeof document !== 'undefined' && createPortal(
+                        <div
+                            data-testid="pilana-fokus-modal"
+                            onClick={(e) => { if (e.target === e.currentTarget) setPaketModalOpen(false); }}
+                            className="fixed inset-0 z-[1200] bg-slate-950/85 backdrop-blur-md flex items-stretch sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+                        >
+                            <div
+                                id="package-form-area"
+                                data-ds="card"
+                                className="bg-theme-card text-theme-text w-full sm:max-w-lg h-[100dvh] sm:h-auto sm:max-h-[92dvh] sm:rounded-3xl border-0 sm:border-2 border-theme-accent/60 shadow-2xl flex flex-col overflow-hidden"
+                                style={legacyCardBg ? { backgroundColor: legacyCardBg } : undefined}
+                            >
+                                {/* 1. GORNJA FIKSNA TRAKA PAKETA (SHRINK-0) */}
+                                <div className="shrink-0 px-3.5 py-2.5 bg-theme-panel border-b border-theme-border flex items-center justify-between gap-2">
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                            <span className="w-2.5 h-2.5 rounded-full bg-theme-accent animate-pulse shrink-0" />
+                                            <span className="text-sm sm:text-base font-black uppercase text-theme-text font-mono truncate">
+                                                📦 {selectedIzlazId}
                                             </span>
-                                            {aktivnaNormaStavke.imaViska ? (
-                                                <>
-                                                    <p className="text-lg font-black font-mono text-red-400 mt-0.5">
-                                                        + {formatirajBrojZaJm(Math.abs(aktivnaNormaStavke.faliPrikaz), aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)}
-                                                    </p>
-                                                    {aktivnaNormaStavke.prikazJm !== 'm3' && (
-                                                        <span className="text-[10px] font-mono font-bold text-red-300">
-                                                            (+ {formatBrojBHS(Math.abs(aktivnaNormaStavke.faliM3), 3, { minDecimale: 3 })} m³)
-                                                        </span>
-                                                    )}
-                                                </>
-                                            ) : aktivnaNormaStavke.jeGotovo ? (
-                                                <p className="text-lg font-black text-emerald-400 mt-0.5">0 — GOTOVO ✅</p>
-                                            ) : (
-                                                <>
-                                                    <p className="text-lg font-black font-mono text-amber-400 mt-0.5">
-                                                        {formatirajBrojZaJm(Math.max(0, aktivnaNormaStavke.faliPrikaz), aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)}
-                                                    </p>
-                                                    {aktivnaNormaStavke.prikazJm !== 'm3' && (
-                                                        <span className="text-[10px] font-mono font-bold text-amber-200/80">
-                                                            = {formatBrojBHS(Math.max(0, aktivnaNormaStavke.faliM3), 3, { minDecimale: 3 })} m³
-                                                        </span>
-                                                    )}
-                                                </>
-                                            )}
+                                            <span className={`text-[9px] px-2 py-0.5 rounded-full border font-black uppercase ${trenutniPaketZbir.brojStavki === 0 ? 'bg-sky-500/15 text-sky-400 border-sky-500/40' : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'}`}>
+                                                {trenutniPaketZbir.brojStavki === 0 ? '✨ Novi' : `${trenutniPaketZbir.brojStavki} st.`}
+                                            </span>
+                                        </div>
+                                        {radniNalog && (
+                                            <div className="text-[10px] font-black uppercase text-purple-400 truncate">
+                                                📋 {radniNalog}{aktivnaNormaStavke?.kupac ? ` • ${aktivnaNormaStavke.kupac}` : ''}
+                                            </div>
+                                        )}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={() => zakljuciPaket(selectedIzlazId)}
+                                            className="bg-red-600 hover:bg-red-500 text-white px-3 py-2 rounded-xl text-[10px] font-black uppercase shadow transition-all"
+                                        >
+                                            🏁 Zaključi
+                                        </button>
+                                        <button
+                                            type="button"
+                                            data-testid="pilana-fokus-close"
+                                            onClick={() => setPaketModalOpen(false)}
+                                            aria-label="Zatvori prozor paketa"
+                                            className="w-9 h-9 rounded-xl bg-theme-card border border-theme-border text-theme-muted hover:text-white hover:bg-red-600 font-black text-sm flex items-center justify-center transition-colors"
+                                        >
+                                            ✕
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* POTVRDA SNIMANJA BEZ ZATVARANJA PROZORA (OPCIJA B) */}
+                                {zadnjaSnimljenaAkcija && (
+                                    <div className="shrink-0 px-3.5 py-1.5 bg-emerald-950/60 border-b border-emerald-500/30 flex items-center justify-between text-[10px] font-black text-emerald-300">
+                                        <span>✅ Snimljeno: {zadnjaSnimljenaAkcija.tekst}</span>
+                                        <span className="font-mono text-emerald-400/80">{zadnjaSnimljenaAkcija.vrijeme}</span>
+                                    </div>
+                                )}
+
+                                {/* 2. SREDNJI RADNI DIO — SVE NA JEDNOM EKRANU TELEFONA BEZ SKROLANJA */}
+                                <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5 flex flex-col justify-center gap-2">
+                                    {/* UKUPNO U PAKETU (UNESENA JM + m³) — KOMPAKTNI 1-LINIJSKI PRIKAZ */}
+                                    <div data-testid="pilana-package-totals" className="grid grid-cols-2 gap-2 bg-theme-panel p-2 rounded-xl border border-theme-border shadow-inner">
+                                        <div className="bg-theme-card/85 px-2.5 py-1.5 rounded-lg border border-theme-border flex items-center justify-between gap-1 min-w-0">
+                                            <span className="text-[8px] text-theme-muted uppercase font-black truncate">U paketu:</span>
+                                            <span className="text-xs sm:text-sm font-black text-amber-400 font-mono truncate">
+                                                {trenutniPaketZbir.unesenoTekst || `0 ${formatirajJmLabel(form.jm)}`}
+                                            </span>
+                                        </div>
+                                        <div className="bg-theme-card/85 px-2.5 py-1.5 rounded-lg border border-theme-border flex items-center justify-between gap-1 min-w-0">
+                                            <span className="text-[8px] text-theme-muted uppercase font-black truncate">Kubikaža:</span>
+                                            <span className="text-xs sm:text-sm font-black text-emerald-400 font-mono truncate">
+                                                {trenutniPaketZbir.ukupnoM3.toFixed(3)} m³
+                                            </span>
                                         </div>
                                     </div>
 
-                                    <div className="w-full h-2 rounded-full bg-theme-card overflow-hidden border border-theme-border">
+                                    {/* 📋 KOMPAKTNA NORMA NALOGA U JEDNOM REDU (NARUČENO | NAPRAVLJENO | JOŠ FALI) */}
+                                    {aktivnaNormaStavke && (
                                         <div
-                                            className={`h-full transition-all duration-300 ${aktivnaNormaStavke.imaViska ? 'bg-red-500' : aktivnaNormaStavke.jeGotovo ? 'bg-emerald-500' : 'bg-amber-500'}`}
-                                            style={{ width: `${Math.min(100, Math.max(0, aktivnaNormaStavke.procenat))}%` }}
-                                        />
-                                    </div>
+                                            data-testid="pilana-norma-status"
+                                            className={`p-2.5 rounded-xl border space-y-1.5 ${
+                                                aktivnaNormaStavke.imaViska
+                                                    ? 'bg-red-950/25 border-red-500/55'
+                                                    : aktivnaNormaStavke.jeGotovo
+                                                        ? 'bg-emerald-950/25 border-emerald-500/55'
+                                                        : 'bg-amber-950/15 border-amber-500/45'
+                                            }`}
+                                        >
+                                            <div className="grid grid-cols-3 gap-1.5 text-center">
+                                                <div className="bg-theme-card/90 px-2 py-1.5 rounded-lg border border-theme-border min-w-0">
+                                                    <span className="text-[8px] font-black uppercase text-theme-muted block truncate">Naručeno</span>
+                                                    <p className="text-xs sm:text-sm font-black font-mono text-theme-text truncate">
+                                                        {formatirajBrojZaJm(aktivnaNormaStavke.narucenoPrikaz, aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)}
+                                                    </p>
+                                                    {aktivnaNormaStavke.prikazJm !== 'm3' && (
+                                                        <span className="text-[9px] font-mono text-theme-muted block truncate">
+                                                            {formatBrojBHS(aktivnaNormaStavke.narucenoM3, 3, { minDecimale: 3 })} m³
+                                                        </span>
+                                                    )}
+                                                </div>
 
-                                    {aktivnaNormaStavke.imaLiveUnos && (
-                                        <div className="text-[11px] font-black pt-1 flex flex-wrap items-center justify-between gap-2 text-theme-text">
-                                            <span className="text-theme-muted uppercase text-[10px]">Stanje odmah poslije ovog unosa:</span>
-                                            {aktivnaNormaStavke.poslijeFaliM3 < -0.001 ? (
-                                                <span className="text-red-400 font-mono">
-                                                    ⚠️ Prelazi naručeno za +{formatirajBrojZaJm(Math.abs(aktivnaNormaStavke.poslijeFaliPrikaz), aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)} (+{formatBrojBHS(Math.abs(aktivnaNormaStavke.poslijeFaliM3), 3, { minDecimale: 3 })} m³)
-                                                </span>
-                                            ) : aktivnaNormaStavke.poslijeFaliM3 <= 0.001 ? (
-                                                <span className="text-emerald-400">✅ Norma će biti 100% ispunjena (0 fali)!</span>
-                                            ) : (
-                                                <span className="text-amber-300 font-mono">
-                                                    Još će faliti: {formatirajBrojZaJm(aktivnaNormaStavke.poslijeFaliPrikaz, aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)} ({formatBrojBHS(aktivnaNormaStavke.poslijeFaliM3, 3, { minDecimale: 3 })} m³)
-                                                </span>
+                                                <div className="bg-theme-card/90 px-2 py-1.5 rounded-lg border border-emerald-500/30 min-w-0">
+                                                    <span className="text-[8px] font-black uppercase text-emerald-400 block truncate">Napravljeno</span>
+                                                    <p className="text-xs sm:text-sm font-black font-mono text-emerald-400 truncate">
+                                                        {formatirajBrojZaJm(aktivnaNormaStavke.napravljenoPrikaz, aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)}
+                                                    </p>
+                                                    {aktivnaNormaStavke.prikazJm !== 'm3' && (
+                                                        <span className="text-[9px] font-mono text-theme-muted block truncate">
+                                                            {formatBrojBHS(aktivnaNormaStavke.napravljenoM3, 3, { minDecimale: 3 })} m³
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                <div className={`px-2 py-1.5 rounded-lg border min-w-0 ${
+                                                    aktivnaNormaStavke.imaViska
+                                                        ? 'bg-red-950/40 border-red-500/60'
+                                                        : aktivnaNormaStavke.jeGotovo
+                                                            ? 'bg-emerald-950/40 border-emerald-500/60'
+                                                            : 'bg-amber-950/35 border-amber-500/60'
+                                                }`}>
+                                                    <span className={`text-[8px] font-black uppercase block truncate ${
+                                                        aktivnaNormaStavke.imaViska ? 'text-red-400' : aktivnaNormaStavke.jeGotovo ? 'text-emerald-400' : 'text-amber-400'
+                                                    }`}>
+                                                        {aktivnaNormaStavke.imaViska ? '⚠️ Višak' : '⏳ Još fali'}
+                                                    </span>
+                                                    {aktivnaNormaStavke.imaViska ? (
+                                                        <>
+                                                            <p className="text-xs sm:text-sm font-black font-mono text-red-400 truncate">
+                                                                +{formatirajBrojZaJm(Math.abs(aktivnaNormaStavke.faliPrikaz), aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)}
+                                                            </p>
+                                                            {aktivnaNormaStavke.prikazJm !== 'm3' && (
+                                                                <span className="text-[9px] font-mono text-red-300 block truncate">
+                                                                    +{formatBrojBHS(Math.abs(aktivnaNormaStavke.faliM3), 3, { minDecimale: 3 })} m³
+                                                                </span>
+                                                            )}
+                                                        </>
+                                                    ) : aktivnaNormaStavke.jeGotovo ? (
+                                                        <p className="text-xs sm:text-sm font-black text-emerald-400 truncate">GOTOVO ✅</p>
+                                                    ) : (
+                                                        <>
+                                                            <p className="text-xs sm:text-sm font-black font-mono text-amber-400 truncate">
+                                                                {formatirajBrojZaJm(Math.max(0, aktivnaNormaStavke.faliPrikaz), aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)}
+                                                            </p>
+                                                            {aktivnaNormaStavke.prikazJm !== 'm3' && (
+                                                                <span className="text-[9px] font-mono text-amber-200/85 block truncate">
+                                                                    {formatBrojBHS(Math.max(0, aktivnaNormaStavke.faliM3), 3, { minDecimale: 3 })} m³
+                                                                </span>
+                                                            )}
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            <div className="w-full h-1.5 rounded-full bg-theme-card overflow-hidden">
+                                                <div
+                                                    className={`h-full transition-all duration-300 ${aktivnaNormaStavke.imaViska ? 'bg-red-500' : aktivnaNormaStavke.jeGotovo ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                                                    style={{ width: `${Math.min(100, Math.max(0, aktivnaNormaStavke.procenat))}%` }}
+                                                />
+                                            </div>
+
+                                            {aktivnaNormaStavke.imaLiveUnos && (
+                                                <div className="text-[10px] font-black flex flex-wrap items-center justify-between gap-1">
+                                                    <span className="text-theme-muted uppercase text-[9px]">Poslije unosa:</span>
+                                                    {aktivnaNormaStavke.poslijeFaliM3 < -0.001 ? (
+                                                        <span className="text-red-400 font-mono">
+                                                            ⚠️ Višak +{formatirajBrojZaJm(Math.abs(aktivnaNormaStavke.poslijeFaliPrikaz), aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)} (+{formatBrojBHS(Math.abs(aktivnaNormaStavke.poslijeFaliM3), 3, { minDecimale: 3 })} m³)
+                                                        </span>
+                                                    ) : aktivnaNormaStavke.poslijeFaliM3 <= 0.001 ? (
+                                                        <span className="text-emerald-400">✅ Norma 100% ispunjena (0 fali)!</span>
+                                                    ) : (
+                                                        <span className="text-amber-300 font-mono">
+                                                            Još će faliti: {formatirajBrojZaJm(aktivnaNormaStavke.poslijeFaliPrikaz, aktivnaNormaStavke.prikazJm)} {formatirajJmLabel(aktivnaNormaStavke.prikazJm)} ({formatBrojBHS(aktivnaNormaStavke.poslijeFaliM3, 3, { minDecimale: 3 })} m³)
+                                                        </span>
+                                                    )}
+                                                </div>
                                             )}
                                         </div>
                                     )}
-                                </div>
-                            )}
 
-                            {activeEditItem ? (
-                                <div data-testid="pilana-dodaj-oduzmi-panel" className="p-4 bg-theme-panel rounded-2xl border-2 border-blue-500/50 shadow-inner space-y-3">
-                                    <div className="flex flex-wrap justify-between items-center gap-2">
-                                        <div>
-                                            <span className="text-[10px] text-blue-400 uppercase font-black tracking-widest block">
-                                                ✏️ Otvorena stavka paketa ({activeEditItem.debljina}×{activeEditItem.sirina}×{activeEditItem.duzina} cm)
-                                            </span>
-                                            <span className="text-xs font-black text-theme-text">
-                                                {activeEditItem.naziv_proizvoda} • Trenutno u stavci: <span className="text-emerald-400 font-mono">{formatBrojBHS(parseFloat(activeEditItem.kolicina_final || 0), 3, { minDecimale: 3 })} m³</span>
-                                            </span>
+                                    {/* ✏️ REŽIM RADA: ZA OTVORENI PAKET KOMPAKTNA ZNAČKA + DODAJ/ODUZMI, ZA NOVI PAKET POLJA PROIZVODA I DIMENZIJA */}
+                                    {activeEditItem ? (
+                                        <div data-testid="pilana-dodaj-oduzmi-panel" className="p-2.5 bg-theme-panel rounded-xl border border-blue-500/45 space-y-2">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="text-xs font-black text-theme-accent font-mono truncate">
+                                                        📐 {activeEditItem.debljina}×{activeEditItem.sirina}×{activeEditItem.duzina} cm • <span className="text-emerald-400">{formatBrojBHS(parseFloat(activeEditItem.kolicina_final || 0), 3, { minDecimale: 3 })} m³</span>
+                                                    </div>
+                                                    <div className="text-[10px] font-bold text-theme-text truncate">
+                                                        {activeEditItem.naziv_proizvoda}
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setActiveEditItem(null);
+                                                        setUpdateMode('dodaj');
+                                                        setForm(prev => ({ ...prev, kolicina_ulaz: '' }));
+                                                    }}
+                                                    className="shrink-0 text-sky-300 hover:text-white text-[9px] font-black uppercase bg-sky-500/15 hover:bg-sky-600 border border-sky-500/35 px-2.5 py-1.5 rounded-lg transition-all"
+                                                    title="Dodaj novu drugu dimenziju u isti paket"
+                                                >
+                                                    + Druga dim.
+                                                </button>
+                                            </div>
+
+                                            {izlazPackageItems.length > 1 && (
+                                                <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-theme-border/60">
+                                                    {izlazPackageItems.map((it, idx) => {
+                                                        const akt = activeEditItem.id === it.id;
+                                                        return (
+                                                            <button
+                                                                key={it.id}
+                                                                type="button"
+                                                                onClick={() => aktivirajStavkuZaDodajOduzmi(it, rnStavke, updateMode, false)}
+                                                                className={`px-2 py-0.5 rounded-md text-[9px] font-black border transition-all ${akt ? 'bg-blue-600 text-white border-blue-400' : 'bg-theme-card text-theme-muted border-theme-border hover:text-theme-text'}`}
+                                                            >
+                                                                #{idx + 1}: {it.debljina}×{it.sirina}×{it.duzina}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+
+                                            <div className="grid grid-cols-2 gap-1.5 bg-theme-card p-1 rounded-xl border border-theme-border">
+                                                <button
+                                                    type="button"
+                                                    data-testid="pilana-mode-dodaj"
+                                                    onClick={() => { setUpdateMode('dodaj'); kolicinaInputRef.current?.focus(); }}
+                                                    className={`py-2.5 rounded-lg text-[11px] uppercase font-black transition-all ${updateMode === 'dodaj' ? 'bg-emerald-600 text-white shadow' : 'text-theme-muted hover:bg-theme-panel'}`}
+                                                >
+                                                    ➕ Dodaj na paket
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    data-testid="pilana-mode-oduzmi"
+                                                    onClick={() => { setUpdateMode('oduzmi'); kolicinaInputRef.current?.focus(); }}
+                                                    className={`py-2.5 rounded-lg text-[11px] uppercase font-black transition-all ${updateMode === 'oduzmi' ? 'bg-red-600 text-white shadow' : 'text-theme-muted hover:bg-theme-panel'}`}
+                                                >
+                                                    ➖ Oduzmi sa paketa
+                                                </button>
+                                            </div>
                                         </div>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setActiveEditItem(null);
-                                                setUpdateMode('dodaj');
-                                                setForm(prev => ({ ...prev, kolicina_ulaz: '' }));
-                                            }}
-                                            className="text-sky-300 hover:text-white text-[10px] font-black uppercase bg-sky-500/15 hover:bg-sky-600 border border-sky-500/35 px-3 py-1.5 rounded-xl transition-all"
-                                            title="Prebaci formu na unos potpuno nove druge dimenzije/proizvoda u isti ovaj paket"
-                                        >
-                                            + Nova druga dimenzija u paket
-                                        </button>
+                                    ) : (
+                                        <div className="space-y-2">
+                                            {izlazPackageItems.length > 0 && (
+                                                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-sky-950/30 border border-sky-500/40 text-[10px]">
+                                                    <span className="font-black text-sky-300 uppercase">➕ Nova dimenzija u paket {selectedIzlazId}</span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => aktivirajStavkuZaDodajOduzmi(izlazPackageItems[0], rnStavke, 'dodaj', true)}
+                                                        className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[9px] font-black uppercase shrink-0"
+                                                    >
+                                                        ↩ Dodaj / Oduzmi
+                                                    </button>
+                                                </div>
+                                            )}
+
+                                            <div data-ds="product-section" className="relative z-40">
+                                                <label className="text-[8px] text-theme-muted uppercase ml-1 block mb-0.5 font-black tracking-widest">Proizvod (cm)</label>
+                                                <MasterSearch
+                                                    data={katalog}
+                                                    poljaZaPretragu={['sifra', 'naziv']}
+                                                    value={form.naziv}
+                                                    onChange={(val) => setForm(prev => ({ ...prev, naziv: val }))}
+                                                    onSelect={(k) => { setForm(prev => ({ ...prev, naziv: k.naziv, debljina: k.visina, sirina: k.sirina, duzina: k.duzina, jm: 'kom' })); }}
+                                                    placeholder="Pronađi proizvod ili unesi naziv..."
+                                                    renderItem={(k) => (
+                                                        <div>
+                                                            <div className="text-theme-text text-xs font-black">{k.visina}x{k.sirina}x{k.duzina} cm | {k.naziv} <span className="text-purple-400 ml-2">(Šifra: {k.sifra})</span></div>
+                                                            <div className="text-[10px] text-slate-400 mt-1 uppercase">Kat: {k.kategorija} | Baza: {k.default_jedinica}</div>
+                                                        </div>
+                                                    )}
+                                                />
+                                            </div>
+
+                                            <div className="grid grid-cols-3 gap-2">
+                                                <DimBox label="Deb (cm)" val={form.debljina} set={v => setForm({ ...form, debljina: v })} disabled={false} />
+                                                <DimBox label="Šir (cm)" val={form.sirina} set={v => setForm({ ...form, sirina: v })} disabled={false} />
+                                                <DimBox label="Duž (cm)" val={form.duzina} set={v => setForm({ ...form, duzina: v })} disabled={false} />
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {/* GLAVNI UNOS KOLIČINE + JEDINICA U ISTOM REDU */}
+                                    <div>
+                                        <div className="flex items-center justify-between mb-1 px-1">
+                                            <label className="text-[9px] text-theme-muted uppercase font-black tracking-widest">
+                                                {activeEditItem ? (updateMode === 'oduzmi' ? 'Količina za ODUZIMANJE (−)' : 'Količina za DODAVANJE (+)') : 'Količina'}
+                                            </label>
+                                            {form.kolicina_ulaz && (
+                                                <span className="text-[10px] font-black text-emerald-400 font-mono">
+                                                    = {livePreracunM3} m³
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="grid grid-cols-12 gap-2">
+                                            <input
+                                                ref={kolicinaInputRef}
+                                                type="number"
+                                                value={form.kolicina_ulaz}
+                                                onKeyDown={e => { if (e.key === 'Enter') save(); }}
+                                                onChange={e => setForm({ ...form, kolicina_ulaz: e.target.value })}
+                                                className={`col-span-8 h-12 px-3 bg-theme-panel border-2 rounded-xl text-2xl text-center font-black transition-all shadow-inner outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${activeEditItem && updateMode === 'oduzmi' ? 'border-red-500/60 text-red-400 focus:border-red-500 placeholder:text-red-400/30' : 'border-theme-accent/55 text-theme-accent focus:border-theme-accent placeholder:text-theme-accent/30'}`}
+                                                placeholder="0"
+                                            />
+                                            <select
+                                                value={form.jm}
+                                                onChange={e => setForm({ ...form, jm: e.target.value })}
+                                                className="col-span-4 h-12 bg-theme-panel rounded-xl text-theme-text font-black outline-none border border-theme-border focus:border-theme-accent text-base uppercase px-2.5 cursor-pointer shadow-inner text-center"
+                                            >
+                                                <option value="kom">kom</option>
+                                                <option value="m3">m³</option>
+                                                <option value="m2">m²</option>
+                                                <option value="m1">m1</option>
+                                            </select>
+                                        </div>
                                     </div>
 
-                                    {izlazPackageItems.length > 1 && (
-                                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-theme-border/60">
-                                            <span className="text-[9px] font-black uppercase text-theme-muted mr-1">Stavke u paketu:</span>
-                                            {izlazPackageItems.map((it, idx) => {
-                                                const akt = activeEditItem.id === it.id;
+                                    {/* KOMPAKTNE OZNAKE */}
+                                    {dostupneOznake.length > 0 && (
+                                        <div className="flex flex-wrap items-center gap-1.5 bg-theme-panel px-2.5 py-2 rounded-xl border border-theme-border">
+                                            <span className="text-[8px] text-theme-muted uppercase font-black mr-1">Oznake:</span>
+                                            {dostupneOznake.map(o => {
+                                                const isSelected = odabraneOznake.includes(o);
                                                 return (
                                                     <button
-                                                        key={it.id}
+                                                        key={o}
                                                         type="button"
-                                                        onClick={() => aktivirajStavkuZaDodajOduzmi(it, rnStavke, updateMode, false)}
-                                                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition-all ${akt ? 'bg-blue-600 text-white border-blue-400' : 'bg-theme-card text-theme-muted border-theme-border hover:text-theme-text'}`}
+                                                        onClick={() => toggleOznaka(o)}
+                                                        className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase transition-all border ${isSelected ? 'bg-amber-600 border-amber-400 text-white shadow' : 'bg-theme-card border-theme-border text-theme-muted hover:text-theme-text'}`}
                                                     >
-                                                        #{idx + 1}: {it.debljina}×{it.sirina}×{it.duzina} ({formatBrojBHS(parseFloat(it.kolicina_final || 0), 3, { minDecimale: 3 })} m³)
+                                                        {isSelected ? '✓ ' : '+ '} {o}
                                                     </button>
                                                 );
                                             })}
                                         </div>
                                     )}
 
-                                    <div className="grid grid-cols-2 gap-2 bg-theme-card p-1.5 rounded-xl border border-theme-border shadow-inner">
-                                        <button
-                                            type="button"
-                                            data-testid="pilana-mode-dodaj"
-                                            onClick={() => { setUpdateMode('dodaj'); kolicinaInputRef.current?.focus(); }}
-                                            className={`py-3.5 rounded-lg text-xs uppercase font-black transition-all ${updateMode === 'dodaj' ? 'bg-emerald-600 text-white shadow-md' : 'text-theme-muted hover:bg-theme-panel'}`}
-                                        >
-                                            ➕ Dodaj na paket
-                                        </button>
-                                        <button
-                                            type="button"
-                                            data-testid="pilana-mode-oduzmi"
-                                            onClick={() => { setUpdateMode('oduzmi'); kolicinaInputRef.current?.focus(); }}
-                                            className={`py-3.5 rounded-lg text-xs uppercase font-black transition-all ${updateMode === 'oduzmi' ? 'bg-red-600 text-white shadow-md' : 'text-theme-muted hover:bg-theme-panel'}`}
-                                        >
-                                            ➖ Oduzmi sa paketa
-                                        </button>
-                                    </div>
+                                    {/* SKLOPIVI PREGLED STAVKI U PAKETU (ZA PRINT / BRISANJE PO POTREBI BEZ ZAUZIMANJA EKRANA) */}
+                                    {izlazPackageItems.length > 0 && (
+                                        <div className="border border-theme-border rounded-xl overflow-hidden bg-theme-panel/60">
+                                            <button
+                                                type="button"
+                                                onClick={() => setPrikaziStavkeUPaketu(v => !v)}
+                                                className="w-full px-3 py-1.5 flex items-center justify-between text-[10px] font-black uppercase text-theme-muted hover:text-theme-text"
+                                            >
+                                                <span>📦 Stavke u paketu ({izlazPackageItems.length}) • Print / Brisanje</span>
+                                                <span>{prikaziStavkeUPaketu ? '▲ Sakrij' : '▼ Prikaži'}</span>
+                                            </button>
+                                            {prikaziStavkeUPaketu && (
+                                                <div className="p-2 space-y-1.5 max-h-40 overflow-y-auto border-t border-theme-border custom-scrollbar">
+                                                    {izlazPackageItems.map(item => (
+                                                        <div
+                                                            key={item.id}
+                                                            onClick={() => aktivirajStavkuZaDodajOduzmi(item, rnStavke, 'dodaj', true)}
+                                                            className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${activeEditItem?.id === item.id ? 'border-blue-500 bg-blue-950/20' : 'border-theme-border bg-theme-card'}`}
+                                                        >
+                                                            <div className="min-w-0">
+                                                                <div className="text-xs font-black text-theme-accent font-mono">{item.debljina}×{item.sirina}×{item.duzina} cm</div>
+                                                                <div className="text-[10px] font-bold text-theme-text truncate">{item.naziv_proizvoda}</div>
+                                                            </div>
+                                                            <div className="flex items-center gap-1.5 shrink-0">
+                                                                <div className="text-right mr-1">
+                                                                    <div className="text-xs font-black text-emerald-400 font-mono">{item.kolicina_final} m³</div>
+                                                                    <div className="text-[9px] text-theme-muted">{item.kolicina_ulaz} {item.jm}</div>
+                                                                </div>
+                                                                <button type="button" onClick={(e) => { e.stopPropagation(); printDeklaracijaPaketa(item.paket_id, [item], radniNalog); }} className="px-2 py-1.5 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600 hover:text-white text-[10px] font-black border border-blue-500/30" title="Print etikete">🖨️</button>
+                                                                <button type="button" onClick={(e) => obrisiStavkuIzPaketa(item, e)} className="px-2 py-1.5 rounded-lg bg-red-900/30 text-red-400 hover:bg-red-600 hover:text-white text-[10px] font-black border border-red-500/30" title="Obriši stavku">🗑️</button>
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
-                            ) : izlazPackageItems.length > 0 && (
-                                <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-sky-950/25 border border-sky-500/40 text-xs">
-                                    <span className="font-bold text-sky-300">➕ Režim unosa nove druge dimenzije/artikla u paket {selectedIzlazId}</span>
+
+                                {/* 3. FIKSNO DNO SA GLAVNIM DUGMETOM — UVIJEK VIDLJIVO BEZ SKROLANJA (SHRINK-0) */}
+                                <div className="shrink-0 p-3 bg-theme-panel border-t border-theme-border">
                                     <button
                                         type="button"
-                                        onClick={() => aktivirajStavkuZaDodajOduzmi(izlazPackageItems[0], rnStavke, 'dodaj', true)}
-                                        className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-[10px] font-black uppercase shrink-0"
+                                        onClick={save}
+                                        data-ds="primary-btn"
+                                        className={`w-full py-4 text-white font-black rounded-2xl uppercase shadow-xl active:scale-[0.99] transition-all text-xs sm:text-sm tracking-widest ${activeEditItem ? (updateMode === 'oduzmi' ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500') : 'bg-theme-accent hover:opacity-95'}`}
                                     >
-                                        ↩ Vrati na Dodaj / Oduzmi
+                                        {activeEditItem ? (updateMode === 'oduzmi' ? `➖ ODUZMI SA PAKETA ${selectedIzlazId}` : `➕ DODAJ NA PAKET ${selectedIzlazId}`) : `➕ DODAJ U PAKET ${selectedIzlazId}`}
                                     </button>
                                 </div>
-                            )}
-
-                            <div className="space-y-4">
-                                <div data-ds="product-section" className="relative z-40">
-                                    <label className="text-[9px] text-theme-muted uppercase ml-2 block mb-1 font-black tracking-widest">Proizvod koji se slaže (Dimenzije u cm)</label>
-                                    <MasterSearch
-                                        data={katalog}
-                                        poljaZaPretragu={['sifra', 'naziv']}
-                                        value={form.naziv}
-                                        onChange={(val) => setForm(prev => ({ ...prev, naziv: val }))}
-                                        onSelect={(k) => { setForm(prev => ({ ...prev, naziv: k.naziv, debljina: k.visina, sirina: k.sirina, duzina: k.duzina, jm: 'kom' })); }}
-                                        placeholder="Pronađi proizvod ili UNESI SLOBODAN NAZIV..."
-                                        renderItem={(k) => (
-                                            <div>
-                                                <div className="text-theme-text text-xs font-black">{k.visina}x{k.sirina}x{k.duzina} cm | {k.naziv} <span className="text-purple-400 ml-2">(Šifra: {k.sifra})</span></div>
-                                                <div className="text-[10px] text-slate-400 mt-1 uppercase">Kat: {k.kategorija} | Baza: {k.default_jedinica}</div>
-                                            </div>
-                                        )}
-                                    />
-                                </div>
-
-                                <div className="grid grid-cols-3 gap-3">
-                                    <DimBox label="Deb (cm)" val={form.debljina} set={v => setForm({ ...form, debljina: v })} disabled={!!activeEditItem} />
-                                    <DimBox label="Šir (cm)" val={form.sirina} set={v => setForm({ ...form, sirina: v })} disabled={!!activeEditItem} />
-                                    <DimBox label="Duž (cm)" val={form.duzina} set={v => setForm({ ...form, duzina: v })} disabled={!!activeEditItem} />
-                                </div>
-
-                                <div className="flex flex-col sm:flex-row gap-3 items-stretch">
-                                    <div className="flex-1 relative">
-                                        <label className="text-[9px] text-theme-muted uppercase ml-2 block mb-1 font-black tracking-widest">
-                                            {activeEditItem ? (updateMode === 'oduzmi' ? 'Količina za ODUZIMANJE (−)' : 'Količina za DODAVANJE (+)') : 'Količina'}
-                                        </label>
-                                        <input ref={kolicinaInputRef} type="number" value={form.kolicina_ulaz} onKeyDown={e => { if (e.key === 'Enter') save() }} onChange={e => setForm({ ...form, kolicina_ulaz: e.target.value })} className={`w-full p-5 bg-theme-panel border-2 rounded-2xl text-2xl text-center font-black transition-all shadow-inner outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${activeEditItem && updateMode === 'oduzmi' ? 'border-red-500/60 text-red-400 focus:border-red-500 placeholder:text-red-400/30' : 'border-theme-accent/50 text-theme-accent focus:border-theme-accent placeholder:text-theme-accent/30'}`} placeholder="0" />
-                                    </div>
-                                    <div className="sm:w-32 relative">
-                                        <label className="text-[9px] text-theme-muted uppercase ml-2 block mb-1 font-black tracking-widest">Jedinica</label>
-                                        <select value={form.jm} onChange={e => setForm({ ...form, jm: e.target.value })} className="w-full h-[72px] bg-theme-panel rounded-2xl text-theme-text font-black outline-none border border-theme-border focus:border-theme-accent text-lg uppercase px-4 cursor-pointer shadow-inner">
-                                            <option value="kom">kom</option><option value="m3">m³</option><option value="m2">m²</option><option value="m1">m1</option>
-                                        </select>
-                                    </div>
-                                </div>
-
-                                {form.kolicina_ulaz && (
-                                    <div className="text-[10px] text-emerald-400 bg-emerald-900/20 p-2 rounded-lg border border-emerald-500/20 text-center uppercase animate-in zoom-in-95 mt-2">
-                                        Automatski preračunato: <span className="text-theme-text text-sm ml-1 font-black">{livePreracunM3} m³</span>
-                                    </div>
-                                )}
-
-                                {dostupneOznake.length > 0 && (
-                                    <div className="bg-theme-panel p-4 rounded-2xl border border-theme-border shadow-inner">
-                                        <label className="text-[9px] text-theme-muted uppercase font-black ml-1 mb-3 block tracking-widest">Oznake / Dodatne operacije za ovu fazu:</label>
-                                        <div className="flex flex-wrap gap-2">
-                                            {dostupneOznake.map(o => {
-                                                const isSelected = odabraneOznake.includes(o);
-                                                return (
-                                                    <button key={o} onClick={() => toggleOznaka(o)} className={`px-4 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all border ${isSelected ? 'bg-amber-600 border-amber-400 text-white shadow-[0_0_15px_rgba(217,119,6,0.4)] scale-105' : 'bg-theme-card border-theme-border text-theme-muted hover:border-theme-muted hover:text-theme-text'}`}>{isSelected ? '✓ ' : '+ '} {o}</button>
-                                                )
-                                            })}
-                                        </div>
-                                    </div>
-                                )}
-
-                                <button onClick={save} data-ds="primary-btn" className={`w-full py-6 mt-2 text-white font-black rounded-2xl uppercase shadow-[0_0_20px_rgba(var(--theme-accent-rgb),0.4)] hover:scale-[1.01] transition-all text-sm tracking-widest ${activeEditItem ? (updateMode === 'oduzmi' ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500') : 'bg-theme-accent hover:opacity-90'}`}>
-                                    {activeEditItem ? (updateMode === 'oduzmi' ? `➖ ODUZMI KOLIČINU SA PAKETA ${selectedIzlazId}` : `➕ DODAJ KOLIČINU NA PAKET ${selectedIzlazId}`) : `➕ DODAJ U PAKET ${selectedIzlazId}`}
-                                </button>
                             </div>
-
-                            <div className="pt-6 mt-6 border-t border-theme-border">
-                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
-                                    <label className="text-[10px] text-theme-muted uppercase font-black block tracking-widest">Sadržaj trenutnog paketa ({trenutniPaketZbir.brojStavki}):</label>
-                                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-black">
-                                        <span className="px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400">
-                                            Uneseno: {trenutniPaketZbir.unesenoTekst || `0 ${formatirajJmLabel(form.jm)}`}
-                                        </span>
-                                        <span className="px-3 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400">
-                                            Ukupno: {trenutniPaketZbir.ukupnoM3.toFixed(3)} m³
-                                        </span>
-                                    </div>
-                                </div>
-                                <div className="space-y-3 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
-                                    {izlazPackageItems.length === 0 && <div className="text-center p-8 border-2 border-dashed border-theme-border rounded-2xl text-theme-muted text-xs font-bold bg-theme-panel/50">Paket je prazan. Unesite prvu stavku.</div>}
-                                    {izlazPackageItems.map(item => {
-
-                                        const rnStavka = item.stavka_id
-                                            ? rnStavke.find(rs => rs.id === item.stavka_id)
-                                            : rnStavke.find(rs => rs.naziv_proizvoda === item.naziv_proizvoda && (rs.dimenzije || '').includes(String(item.duzina)));
-
-                                        let preostaloText = null;
-                                        let isVisak = false;
-
-                                        if (rnStavka && !item.je_nusproizvod) {
-                                            const pM3 = rnStavka.narucenoM3 - rnStavka.napravljenoM3;
-                                            const pKom = rnStavka.narucenoKom - rnStavka.napravljenoKom;
-
-                                            if (pM3 < -0.001 || pKom < 0) {
-                                                isVisak = true;
-                                                preostaloText = `VIŠAK: ${Math.abs(pM3).toFixed(3)} m³ (${Math.abs(pKom)} kom) ⚠️`;
-                                            } else if (pM3 <= 0.001 && pKom <= 0) {
-                                                preostaloText = 'GOTOVO ✅';
-                                            } else {
-                                                preostaloText = `${pM3.toFixed(3)} m³ (${pKom} kom)`;
-                                            }
-                                        }
-
-                                        return (
-                                            <div key={item.id} onClick={() => {
-                                                aktivirajStavkuZaDodajOduzmi(item, rnStavke, 'dodaj', true);
-                                            }} className={`flex flex-col sm:flex-row justify-between sm:items-center p-5 bg-theme-panel border-2 rounded-2xl cursor-pointer transition-all shadow-md group gap-4 ${activeEditItem?.id === item.id ? 'border-blue-500 bg-blue-950/15' : 'border-theme-border hover:border-theme-accent'}`}>
-                                                <div className="flex-1">
-                                                    <div className="text-theme-accent text-lg font-black tracking-tighter drop-shadow-md">
-                                                        {item.debljina}x{item.sirina}x{item.duzina} <span className="text-[10px] text-theme-muted ml-1">cm</span>
-                                                    </div>
-                                                    <div className="text-xs uppercase text-theme-text font-black group-hover:text-theme-accent transition-colors mt-1">{item.naziv_proizvoda} {item.je_nusproizvod ? <span className="text-amber-500 text-[9px] ml-2 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">NUSPROIZVOD</span> : ''}</div>
-                                                    <div className="flex flex-wrap gap-2 items-center mt-3">
-                                                        {item.oznake && item.oznake.length > 0 && (<div className="flex gap-1">{item.oznake.map(o => <span key={o} className="text-[8px] bg-amber-500/20 text-amber-400 px-2 py-1 rounded uppercase font-black border border-amber-500/30">{o}</span>)}</div>)}
-                                                        {rnStavka && !item.je_nusproizvod && (
-                                                            <div className={`text-[9px] px-2 py-1 rounded uppercase font-black border shadow-sm ${isVisak ? 'bg-red-500/10 border-red-500/30 text-red-400' : preostaloText === 'GOTOVO ✅' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400' : 'bg-blue-500/10 border-blue-500/30 text-blue-400'}`}>
-                                                                Nalog Preostalo: <span>{preostaloText}</span>
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                                <div className="flex flex-col sm:items-end gap-3 sm:border-l sm:border-theme-border sm:pl-5 w-full sm:w-auto">
-                                                    <div className="flex sm:flex-col justify-between sm:justify-start items-center sm:items-end w-full sm:w-auto">
-                                                        <div className="text-3xl text-theme-text drop-shadow-lg font-black">{item.kolicina_final} <span className="text-theme-accent text-sm">m³</span></div>
-                                                        <div className="text-[10px] text-theme-muted bg-theme-card px-3 py-1.5 rounded-lg mt-1 text-center border border-theme-border font-bold shadow-inner">{item.kolicina_ulaz} {item.jm}</div>
-                                                    </div>
-                                                    <div className="flex gap-2 w-full sm:w-auto justify-end">
-                                                        <button onClick={(e) => obrisiStavkuIzPaketa(item, e)} className="flex-1 sm:flex-none bg-red-900/30 text-red-400 hover:bg-red-600 hover:text-white px-4 py-2.5 rounded-xl text-[10px] font-black uppercase border border-red-500/30 transition-all shadow-lg sm:opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1">🗑️ Obriši</button>
-                                                        <button onClick={(e) => { e.stopPropagation(); printDeklaracijaPaketa(item.paket_id, [item], radniNalog); }} className="flex-1 sm:flex-none bg-blue-600/20 text-blue-400 hover:bg-blue-600 hover:text-white px-4 py-2.5 rounded-xl text-[10px] font-black uppercase border border-blue-500/30 transition-all shadow-lg sm:opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1">🖨️ Print</button>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        )
-                                    })}
-                                </div>
-                            </div>
-                        </div>
+                        </div>,
+                        document.body
                     )}
                 </div>
             </div>

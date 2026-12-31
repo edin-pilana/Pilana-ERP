@@ -1,10 +1,12 @@
 "use client";
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { supabase } from '../utils/supabaseClient';
 import MasterHeader from '../components/MasterHeader';
 import PametniDialog from '../components/PametniDialog';
 import ScannerOverlay from '../components/ScannerOverlay';
 import DatumInput from '../components/DatumInput';
+import { formatBrojBHS } from '../utils/dateHelpers';
 import { useSaaS } from '../utils/useSaaS';
 import { toast } from 'sonner';
 
@@ -179,6 +181,8 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
     const [isScanning, setIsScanning] = useState(false);
     const [scanTarget, setScanTarget] = useState('unos');
     const [listaPrijema, setListaPrijema] = useState([]);
+    const [fokusUnosOpen, setFokusUnosOpen] = useState(false);
+    const [zadnjiDodaniTrupac, setZadnjiDodaniTrupac] = useState(null);
     const scanTimerRef = useRef(null);
     const prijemLoadSeqRef = useRef(0);
 
@@ -342,10 +346,52 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
                     await zapisiU_Log('OTKLJUČAN_ZAVRŠEN_PRIJEM', `Otključana otpremnica ${broj} (${pHeader.sumarija}) radi naknadnih izmjena.`, null, { otpremnica: broj, sumarija: pHeader.sumarija });
                     loadPrijemList(); zatvoriDialog();
                 },
-                onCancel: () => { updateHeader('otpremnica_broj', ''); zatvoriDialog(); }
+                onCancel: () => { updateHeader('otpremnica_broj', ''); setFokusUnosOpen(false); zatvoriDialog(); }
             });
         }
     };
+
+    const otvoriFokusUnosTrupaca = (saKamerom = false) => {
+        if (!pHeader.sumarija || !String(pHeader.otpremnica_broj || '').trim()) {
+            prikaziDialog({
+                tip: 'upozorenje',
+                naslov: 'Popunite Zaglavlje Otpremnice',
+                poruka: 'Prije skeniranja i unosa trupaca odaberite Šumariju i upišite Broj Otpremnice u zaglavlju.',
+                onCancel: () => {
+                    zatvoriDialog();
+                    setTimeout(() => {
+                        if (!pHeader.sumarija) refs.sumarija.current?.focus();
+                        else refs.otpremnica_broj.current?.focus();
+                    }, 80);
+                }
+            });
+            return;
+        }
+        provjeriOtpremnicu(String(pHeader.otpremnica_broj).trim().toUpperCase());
+        setFokusUnosOpen(true);
+        if (saKamerom) {
+            setScanTarget('unos');
+            setIsScanning(true);
+        } else {
+            setTimeout(() => refs.scan.current?.focus(), 120);
+        }
+    };
+
+    useEffect(() => {
+        if (!fokusUnosOpen) return;
+        const onKey = (e) => {
+            if (e.key === 'Escape' && !dialog.isOpen && !isScanning) {
+                setFokusUnosOpen(false);
+            }
+        };
+        const prevOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        window.addEventListener('keydown', onKey);
+        return () => {
+            document.body.style.overflow = prevOverflow;
+            window.removeEventListener('keydown', onKey);
+        };
+    }, [fokusUnosOpen, dialog.isOpen, isScanning]);
 
     const calculatedZapremina = useMemo(() => {
         if (!form.duzina || !form.promjer) return "0.00";
@@ -422,8 +468,12 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
             isKontrola: !!t.kontrolna_zapremina,
             kontrolna_duzina: t.kontrolna_duzina || '', kontrolni_promjer: t.kontrolni_promjer || ''
         }));
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        setTimeout(() => refs.plocica.current?.focus(), 100);
+        if (!saas.isEditMode) {
+            setFokusUnosOpen(true);
+        } else {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        setTimeout(() => refs.plocica.current?.focus(), 120);
     };
 
     const isEditingTrupac = listaPrijema.some(t => t.id === scan.toUpperCase().trim());
@@ -497,10 +547,17 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
         if (isUpdate) { await zapisiU_Log('IZMJENA_TRUPCA_NA_PRIJEMU', `Izmijenjen trupac ${trupacID} na otpremnici ${pHeader.otpremnica_broj}.`, stariPodaci, trupacData); }
 
         if (typeof window !== 'undefined' && window.navigator.vibrate) window.navigator.vibrate(100);
+        setZadnjiDodaniTrupac({
+            id: trupacID,
+            plocica: form.broj_plocice || '-',
+            m3: zapreminaZaObracun.toFixed(2),
+            isUpdate,
+            vrijeme: new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        });
         setScan('');
         setForm(prev => ({ ...prev, broj_plocice: '', redni_broj: '', duzina: '', promjer: '', isKontrola: false, kontrolna_duzina: '', kontrolni_promjer: '' }));
         await loadPrijemList();
-        refs.scan.current?.focus();
+        setTimeout(() => refs.scan.current?.focus(), 80);
     };
 
     const obrisiTrupacSaPrijema = (t, e) => {
@@ -641,7 +698,7 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
                 ['pr_sumarija', 'pr_podruznica', 'pr_prevoznik', 'pr_odjel', 'pr_otpr_broj', 'pr_otpremnica_broj', 'pr_otpr_datum', 'pr_otpremnica_datum', 'pr_scan', 'pr_form'].forEach(k => localStorage.removeItem(k));
                 setPHeader({ ...pHeader, sumarija: '', podruznica: '', prevoznik: '', odjel: '', otpremnica_broj: '' });
                 setScan(''); setForm(prev => ({ ...prev, broj_plocice: '', redni_broj: '', duzina: '', promjer: '', isKontrola: false, kontrolna_duzina: '', kontrolni_promjer: '' }));
-                setListaPrijema([]); zatvoriDialog();
+                setListaPrijema([]); setFokusUnosOpen(false); setZadnjiDodaniTrupac(null); zatvoriDialog();
                 prikaziDialog({ tip: 'uspjeh', naslov: 'Zaključeno', poruka: "Otpremnica je uspješno zaključena i trupci su evidentirani.", onCancel: zatvoriDialog });
             },
             onCancel: zatvoriDialog
@@ -691,18 +748,39 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
             />
         );
 
-        if (actualId === 'otpremnica_broj') return <input ref={refs.otpremnica_broj} type="text" value={val} onChange={e => setVal(e.target.value.toUpperCase())} onBlur={(e) => provjeriOtpremnicu(e.target.value.toUpperCase())} onKeyDown={e => handleEnter(e, nextMap[actualId])} className="w-full h-full min-h-[45px] min-w-0 p-3 bg-theme-panel border border-theme-border outline-none focus:border-theme-accent shadow-inner uppercase transition-colors" style={inputStyle} placeholder="Unesi broj..." />;
-        if (actualId === 'broj_plocice') return <input ref={refs.plocica} type="text" value={val} onChange={e => setVal(e.target.value)} onKeyDown={e => handleEnter(e, nextMap[actualId])} className="w-full h-full min-h-[45px] min-w-0 p-3 bg-theme-panel border border-theme-border outline-none focus:border-theme-accent text-center shadow-inner transition-colors" style={inputStyle} placeholder="12345" />;
-        if (actualId === 'redni_broj') return <input ref={refs.redni} type="text" value={val} onChange={e => setVal(e.target.value)} onKeyDown={e => handleEnter(e, nextMap[actualId])} className="w-full h-full min-h-[45px] min-w-0 p-3 bg-theme-panel border border-theme-border outline-none focus:border-theme-accent text-center shadow-inner transition-colors" style={inputStyle} placeholder="npr. 1" />;
+        if (actualId === 'otpremnica_broj') return (
+            <input
+                ref={refs.otpremnica_broj}
+                type="text"
+                value={val}
+                onChange={e => setVal(e.target.value.toUpperCase())}
+                onBlur={(e) => provjeriOtpremnicu(e.target.value.toUpperCase())}
+                onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!saas.isEditMode && pHeader.sumarija && String(val || '').trim()) {
+                            otvoriFokusUnosTrupaca(false);
+                        } else {
+                            nextMap[actualId]?.current?.focus();
+                        }
+                    }
+                }}
+                className="w-full h-full min-h-[45px] min-w-0 p-3 bg-theme-panel border border-theme-border outline-none focus:border-theme-accent shadow-inner uppercase transition-colors"
+                style={inputStyle}
+                placeholder="Unesi broj..."
+            />
+        );
+        if (actualId === 'broj_plocice') return <input ref={refs.plocica} type="text" value={val} onChange={e => setVal(e.target.value)} onKeyDown={e => handleEnter(e, nextMap[actualId])} className="w-full h-11 min-w-0 px-2.5 py-2 bg-theme-panel border border-theme-border outline-none focus:border-theme-accent text-center shadow-inner transition-colors" style={inputStyle} placeholder="12345" />;
+        if (actualId === 'redni_broj') return <input ref={refs.redni} type="text" value={val} onChange={e => setVal(e.target.value)} onKeyDown={e => handleEnter(e, nextMap[actualId])} className="w-full h-11 min-w-0 px-2.5 py-2 bg-theme-panel border border-theme-border outline-none focus:border-theme-accent text-center shadow-inner transition-colors" style={inputStyle} placeholder="npr. 1" />;
 
-        if (actualId === 'vrsta') return <select tabIndex="-1" ref={refs.vrsta} value={val} onChange={e => setVal(e.target.value)} className="w-full h-full min-h-[45px] min-w-0 px-3 py-0 bg-theme-panel border border-theme-border outline-none uppercase text-center shadow-inner cursor-pointer transition-colors" style={inputStyle}>{vrsteList.map(v => <option key={v} value={v} className="bg-theme-panel text-theme-text">{v}</option>)}</select>;
-        if (actualId === 'klasa') return <select tabIndex="-1" ref={refs.klasa} value={val} onChange={e => setVal(e.target.value)} className="w-full h-full min-h-[45px] min-w-0 px-3 py-0 bg-theme-panel border border-theme-border outline-none uppercase text-center shadow-inner cursor-pointer transition-colors" style={inputStyle}>{klaseList.map(k => <option key={k} value={k} className="bg-theme-panel text-theme-text">{k}</option>)}</select>;
+        if (actualId === 'vrsta') return <select tabIndex="-1" ref={refs.vrsta} value={val} onChange={e => setVal(e.target.value)} className="w-full h-11 min-w-0 px-2.5 py-0 bg-theme-panel border border-theme-border outline-none uppercase text-center shadow-inner cursor-pointer transition-colors" style={inputStyle}>{vrsteList.map(v => <option key={v} value={v} className="bg-theme-panel text-theme-text">{v}</option>)}</select>;
+        if (actualId === 'klasa') return <select tabIndex="-1" ref={refs.klasa} value={val} onChange={e => setVal(e.target.value)} className="w-full h-11 min-w-0 px-2.5 py-0 bg-theme-panel border border-theme-border outline-none uppercase text-center shadow-inner cursor-pointer transition-colors" style={inputStyle}>{klaseList.map(k => <option key={k} value={k} className="bg-theme-panel text-theme-text">{k}</option>)}</select>;
 
         if (actualId === 'duzina') {
             const bad = val !== '' && val !== null && val !== undefined && (isNaN(Number(val)) || Number(val) <= 0);
             return (
-                <div className="w-full h-full flex flex-col">
-                    <input ref={refs.duzina} type="number" min="0.1" step="0.1" value={val} onChange={e => setVal(e.target.value)} onKeyDown={e => handleEnter(e, nextMap[actualId])} className={`w-full h-full min-h-[45px] min-w-0 p-3 bg-theme-panel border outline-none text-center shadow-inner transition-colors [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${bad ? 'border-red-500 text-red-400 ring-2 ring-red-500/40' : 'border-theme-border focus:border-theme-accent'}`} style={inputStyle} placeholder="0" />
+                <div className="w-full flex flex-col">
+                    <input ref={refs.duzina} type="number" min="0.1" step="0.1" value={val} onChange={e => setVal(e.target.value)} onKeyDown={e => handleEnter(e, nextMap[actualId])} className={`w-full h-12 min-w-0 px-2.5 py-2 bg-theme-panel border outline-none text-center shadow-inner transition-colors [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${bad ? 'border-red-500 text-red-400 ring-2 ring-red-500/40' : 'border-theme-border focus:border-theme-accent'}`} style={{ ...inputStyle, fontSize: '16px' }} placeholder="0" />
                     {bad && <span data-testid="prijem-duzina-error" className="text-[9px] text-red-400 font-black text-center mt-0.5">⚠️ Dužina &gt; 0!</span>}
                 </div>
             );
@@ -710,8 +788,8 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
         if (actualId === 'promjer') {
             const bad = val !== '' && val !== null && val !== undefined && (isNaN(Number(val)) || Number(val) <= 0);
             return (
-                <div className="w-full h-full flex flex-col">
-                    <input ref={refs.promjer} type="number" min="1" step="1" value={val} onChange={e => setVal(e.target.value)} onKeyDown={e => handleEnter(e, nextMap[actualId])} className={`w-full h-full min-h-[45px] min-w-0 p-3 bg-theme-panel border outline-none text-center shadow-inner transition-colors [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${bad ? 'border-red-500 text-red-400 ring-2 ring-red-500/40' : 'border-theme-border focus:border-theme-accent'}`} style={inputStyle} placeholder="0" />
+                <div className="w-full flex flex-col">
+                    <input ref={refs.promjer} type="number" min="1" step="1" value={val} onChange={e => setVal(e.target.value)} onKeyDown={e => handleEnter(e, nextMap[actualId])} className={`w-full h-12 min-w-0 px-2.5 py-2 bg-theme-panel border outline-none text-center shadow-inner transition-colors [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${bad ? 'border-red-500 text-red-400 ring-2 ring-red-500/40' : 'border-theme-border focus:border-theme-accent'}`} style={{ ...inputStyle, fontSize: '16px' }} placeholder="0" />
                     {bad && <span data-testid="prijem-promjer-error" className="text-[9px] text-red-400 font-black text-center mt-0.5">⚠️ Prečnik &gt; 0!</span>}
                 </div>
             );
@@ -882,118 +960,133 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
                                         );
                                     })}
                                 </div>
+
+                                {!saas.isEditMode && (
+                                    <div className="mt-5 pt-4 border-t border-theme-border flex gap-2.5">
+                                        <button
+                                            type="button"
+                                            data-testid="prijem-open-fokus-btn"
+                                            onClick={() => otvoriFokusUnosTrupaca(false)}
+                                            className="flex-1 py-3.5 px-4 rounded-2xl bg-theme-accent text-white font-black text-xs uppercase tracking-wider shadow-lg hover:opacity-90 transition-all flex items-center justify-center gap-2"
+                                        >
+                                            🚀 {listaPrijema.length > 0 ? `Nastavi unos trupaca (${listaPrijema.length})` : 'Započni unos trupaca'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            data-testid="prijem-open-fokus-cam-btn"
+                                            onClick={() => otvoriFokusUnosTrupaca(true)}
+                                            title="Otvori brzi unos i odmah pokreni kameru"
+                                            className="shrink-0 w-14 py-3.5 rounded-2xl bg-theme-panel border-2 border-theme-accent/50 text-theme-text hover:bg-theme-accent hover:text-white font-black text-xl transition-all flex items-center justify-center shadow-md"
+                                        >
+                                            📷
+                                        </button>
+                                    </div>
+                                )}
                             </div>
                         </div>
 
                         <div className="lg:col-span-7 space-y-6 overflow-visible">
-                            <div className="p-6 md:p-8 rounded-[var(--radius-box)] shadow-[0_0_40px_rgba(0,0,0,0.1)] border border-theme-accent/30 backdrop-blur-[var(--glass-blur)] relative overflow-visible group bg-theme-card transition-colors" style={{ backgroundColor: saas.ui.boja_kartice || undefined }}>
-                                <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-theme-accent to-transparent opacity-50"></div>
-                                {saas.isEditMode ? (
+                            {saas.isEditMode ? (
+                                <div className="p-6 md:p-8 rounded-[var(--radius-box)] shadow-[0_0_40px_rgba(0,0,0,0.1)] border border-theme-accent/30 backdrop-blur-[var(--glass-blur)] relative overflow-visible group bg-theme-card transition-colors" style={{ backgroundColor: saas.ui.boja_kartice || undefined }}>
+                                    <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-theme-accent to-transparent opacity-50"></div>
                                     <input
                                         type="text"
                                         value={saas.ui.naslov_skenera || ''}
                                         onChange={e => saas.setUi({ ...saas.ui, naslov_skenera: e.target.value })}
                                         className="w-full p-2 mb-4 bg-black/40 border border-amber-500/50 rounded-xl text-center text-amber-400 font-black uppercase text-xs outline-none"
                                     />
-                                ) : (
-                                    <label className="uppercase block mb-4 tracking-widest text-center transition-colors" style={{ color: saas.ui.boja_teksta || 'var(--theme-accent)', fontSize: `${saas.ui.velicina_naslova || 16}px`, fontWeight: 900 }}>{saas.ui.naslov_skenera}</label>
-                                )}
-
-                                <div className="flex bg-theme-panel border-2 border-theme-accent/40 rounded-2xl overflow-hidden shadow-inner focus-within:border-theme-accent transition-colors h-20 mb-6 w-full">
-                                    <input
-                                        ref={refs.scan}
-                                        value={scan}
-                                        onChange={e => handleScanInput(e.target.value)}
-                                        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleScanInput(scan, true); } }}
-                                        className="flex-1 w-full min-w-0 px-2 md:px-6 bg-transparent text-center outline-none uppercase placeholder:text-theme-muted/30 tracking-widest transition-colors"
-                                        style={{ ...scannerStyle, fontSize: '24px', fontWeight: '900' }}
-                                        placeholder="ČEKAM SKEN..."
-                                    />
-                                    <button onClick={() => { setScanTarget('unos'); setIsScanning(true); }} className="shrink-0 w-16 md:w-24 bg-theme-accent text-white font-black hover:opacity-80 transition-colors text-2xl flex items-center justify-center shadow-lg border-l border-theme-accent/50">📷</button>
-                                </div>
-
-                                {/* 🟢 12-KOLONSKA SIMETRIČNA MREŽA ZA POLJA UNOSA TRUPCA (1/4, 1/3, 1/2, FULL) */}
-                                <div className="grid grid-cols-12 gap-3.5 relative mb-6 overflow-visible items-end">
-                                    {aktivnaPoljaUnosa.map((polje, index) => {
-                                        const cistSpan = normalizujSpan12(polje.span);
-                                        return (
-                                            <div
-                                                key={polje.id}
-                                                className={`relative ${cistSpan} min-w-0 transition-all overflow-visible ${saas.isEditMode ? 'p-2 rounded-2xl border-2 border-dashed border-amber-500/60 bg-amber-950/10' : ''}`}
-                                                style={{ zIndex: 50 - index }}
-                                                draggable={saas.isEditMode}
-                                                onDragStart={(e) => handleDragStart(e, index, 'polja_unos')}
-                                                onDragEnter={(e) => handleDragEnter(e, index)}
-                                                onDragEnd={() => handleDrop('polja_unos')}
-                                                onDragOver={(e) => e.preventDefault()}
-                                            >
-                                                {saas.isEditMode ? (
-                                                    renderGodModeKontrolePolja('polja_unos', polje, index)
-                                                ) : (
-                                                    polje.label && <label className="block mb-1.5 text-center transition-colors uppercase truncate" style={labelStyle}>{polje.label}</label>
-                                                )}
-                                                <div className={`h-14 w-full min-w-0 overflow-visible ${saas.isEditMode ? 'opacity-70 pointer-events-none' : ''}`}>
-                                                    {renderPolje(polje, form, (key, val) => setForm(prev => ({ ...prev, [key]: val })))}
+                                    <div className="grid grid-cols-12 gap-3.5 relative mb-2 overflow-visible items-end">
+                                        {aktivnaPoljaUnosa.map((polje, index) => {
+                                            const cistSpan = normalizujSpan12(polje.span);
+                                            return (
+                                                <div
+                                                    key={polje.id}
+                                                    className="relative col-span-6 p-2 rounded-2xl border-2 border-dashed border-amber-500/60 bg-amber-950/10"
+                                                    style={{ zIndex: 50 - index }}
+                                                    draggable={saas.isEditMode}
+                                                    onDragStart={(e) => handleDragStart(e, index, 'polja_unos')}
+                                                    onDragEnter={(e) => handleDragEnter(e, index)}
+                                                    onDragEnd={() => handleDrop('polja_unos')}
+                                                    onDragOver={(e) => e.preventDefault()}
+                                                >
+                                                    {renderGodModeKontrolePolja('polja_unos', polje, index)}
+                                                    <div className="h-12 w-full min-w-0 opacity-70 pointer-events-none">
+                                                        {renderPolje(polje, form, (key, val) => setForm(prev => ({ ...prev, [key]: val })))}
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        );
-                                    })}
+                                            );
+                                        })}
+                                    </div>
                                 </div>
+                            ) : (
+                                <div className="p-6 md:p-8 rounded-[var(--radius-box)] shadow-[0_0_40px_rgba(0,0,0,0.1)] border border-theme-accent/30 backdrop-blur-[var(--glass-blur)] relative overflow-hidden bg-theme-card transition-colors flex flex-col justify-between gap-5" style={{ backgroundColor: saas.ui.boja_kartice || undefined }}>
+                                    <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-theme-accent to-transparent opacity-60"></div>
 
-                                {/* DEKLARISANO (PAPIR) */}
-                                <div className="flex justify-between items-center bg-theme-panel p-5 rounded-2xl border border-theme-border shadow-inner mb-4 transition-colors">
-                                    <span className="text-[10px] text-theme-muted uppercase font-black tracking-widest">Deklarisano (Papir):</span>
-                                    <span className="text-3xl text-theme-accent font-black drop-shadow-md">{calculatedZapremina} <span className="text-lg">m³</span></span>
-                                </div>
+                                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-theme-border pb-4">
+                                        <div>
+                                            <span className="text-[10px] font-black uppercase tracking-widest text-theme-accent block">
+                                                ⚡ Fokusni režim bez skrolanja
+                                            </span>
+                                            <h3 className="text-base md:text-lg font-black uppercase text-theme-text mt-0.5">
+                                                {saas.ui.naslov_skenera || 'SKENIRAJ QR KOD TRUPCA'}
+                                            </h3>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <span className="px-3 py-1.5 rounded-xl bg-theme-panel border border-theme-border text-xs font-black text-theme-text">
+                                                {listaPrijema.length} kom • {formatBrojBHS(listaPrijema.reduce((s, t) => s + parseFloat(t.kontrolna_zapremina || t.zapremina || 0), 0), 2, { minDecimale: 2 })} m³
+                                            </span>
+                                        </div>
+                                    </div>
 
-                                {/* PREKIDAČ I POLJA ZA KONTROLNO MJERENJE */}
-                                <div className="mb-6">
-                                    <button
-                                        onClick={() => setForm({ ...form, isKontrola: !form.isKontrola })}
-                                        className={`w-full py-3 rounded-xl uppercase text-[10px] font-black tracking-widest border transition-all flex items-center justify-center gap-2 ${form.isKontrola ? 'bg-amber-600 border-amber-500 text-white shadow-lg' : 'bg-transparent border-theme-border text-theme-muted hover:text-theme-text hover:border-theme-accent'}`}
+                                    <div
+                                        onClick={() => otvoriFokusUnosTrupaca(false)}
+                                        className="cursor-pointer group bg-theme-panel hover:border-theme-accent border-2 border-dashed border-theme-accent/45 rounded-2xl p-5 transition-all flex flex-col sm:flex-row items-center justify-between gap-4 shadow-inner"
                                     >
-                                        ⚖️ {form.isKontrola ? 'Poništi kontrolno mjerenje' : 'Unesi kontrolno mjerenje'}
-                                    </button>
+                                        <div className="text-center sm:text-left">
+                                            <p className="text-sm font-black uppercase text-theme-text group-hover:text-theme-accent transition-colors">
+                                                {pHeader.otpremnica_broj
+                                                    ? `Otpremnica ${pHeader.otpremnica_broj} spremna za skeniranje`
+                                                    : ' prvo popunite Šumariju i Broj otpremnice lijevo'}
+                                            </p>
+                                            <p className="text-[11px] text-theme-muted font-bold mt-1">
+                                                Otvara skočni radni ekran prilagođen telefonu (QR sken → mjere → Dodaj trupac na jednom ekranu bez skrolanja).
+                                            </p>
+                                        </div>
+                                        <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                                            <button
+                                                type="button"
+                                                onClick={(e) => { e.stopPropagation(); otvoriFokusUnosTrupaca(false); }}
+                                                className="flex-1 sm:flex-none px-5 py-3.5 rounded-xl bg-theme-accent text-white font-black text-xs uppercase tracking-wider shadow-lg hover:opacity-90 transition-all"
+                                            >
+                                                🚀 Otvori unos
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={(e) => { e.stopPropagation(); otvoriFokusUnosTrupaca(true); }}
+                                                className="px-4 py-3.5 rounded-xl bg-theme-card border border-theme-accent/40 text-xl hover:bg-theme-accent hover:text-white transition-all shadow-md"
+                                                title="Odmah pokreni QR kameru"
+                                            >
+                                                📷
+                                            </button>
+                                        </div>
+                                    </div>
 
-                                    {form.isKontrola && (
-                                        <div className="mt-4 p-4 bg-amber-900/10 border border-amber-500/30 rounded-2xl animate-in slide-in-from-top-2">
-                                            <div className="grid grid-cols-2 gap-4 mb-4">
-                                                <div className="min-w-0">
-                                                    <label className="text-[9px] text-amber-500 uppercase block mb-1 font-black tracking-widest text-center">Stvarna Dužina (M)</label>
-                                                    <input type="number" value={form.kontrolna_duzina} onChange={e => setForm({ ...form, kontrolna_duzina: e.target.value })} className="w-full min-w-0 h-12 p-3 bg-theme-panel border border-amber-500/30 rounded-xl text-amber-500 outline-none focus:border-amber-400 text-center text-lg font-black shadow-inner [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" placeholder="0" />
-                                                </div>
-                                                <div className="min-w-0">
-                                                    <label className="text-[9px] text-amber-500 uppercase block mb-1 font-black tracking-widest text-center">Stvarni Prečnik (CM)</label>
-                                                    <input type="number" value={form.kontrolni_promjer} onChange={e => setForm({ ...form, kontrolni_promjer: e.target.value })} className="w-full min-w-0 h-12 p-3 bg-theme-panel border border-amber-500/30 rounded-xl text-amber-500 outline-none focus:border-amber-400 text-center text-lg font-black shadow-inner [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" placeholder="0" />
-                                                </div>
-                                            </div>
-                                            <div className="flex justify-between items-center bg-theme-panel p-4 rounded-xl border border-amber-500/20 shadow-inner">
-                                                <span className="text-[10px] text-amber-500 uppercase font-black tracking-widest">Stvarno (Kontrola):</span>
-                                                <span className="text-2xl text-amber-500 font-black drop-shadow-md">{calculatedKontrolnaZapremina} <span className="text-sm">m³</span></span>
-                                            </div>
+                                    {listaPrijema.length > 0 && (
+                                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                                            <span className="text-[10px] font-black uppercase text-theme-muted">
+                                                Zadnji uneseni: <span className="text-theme-accent">{listaPrijema[0]?.id}</span> ({listaPrijema[0]?.kontrolna_zapremina || listaPrijema[0]?.zapremina} m³) • Klikni bilo koji trupac ispod za izmjenu
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={zakljuciOtpremnicu}
+                                                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[10px] uppercase tracking-wider shadow-md transition-all"
+                                            >
+                                                🏁 Zaključi otpremnicu ({listaPrijema.length})
+                                            </button>
                                         </div>
                                     )}
                                 </div>
-
-                                {((form.duzina !== '' && Number(form.duzina) <= 0) || (form.promjer !== '' && Number(form.promjer) <= 0) || (form.isKontrola && ((form.kontrolna_duzina !== '' && Number(form.kontrolna_duzina) <= 0) || (form.kontrolni_promjer !== '' && Number(form.kontrolni_promjer) <= 0)))) && (
-                                    <div data-testid="prijem-validation-alert" className="mb-3 p-3 rounded-xl bg-red-950/40 border border-red-500 text-red-300 text-xs font-black text-center">
-                                        ⚠️ Dužina (m) i prečnik (cm) trupca moraju biti pozitivni brojevi veći od 0!
-                                    </div>
-                                )}
-
-                                <button
-                                    ref={refs.btn_dodaj}
-                                    disabled={
-                                        (form.duzina !== '' && (isNaN(Number(form.duzina)) || Number(form.duzina) <= 0)) ||
-                                        (form.promjer !== '' && (isNaN(Number(form.promjer)) || Number(form.promjer) <= 0)) ||
-                                        (form.isKontrola && ((form.kontrolna_duzina !== '' && Number(form.kontrolna_duzina) <= 0) || (form.kontrolni_promjer !== '' && Number(form.kontrolni_promjer) <= 0)))
-                                    }
-                                    onClick={snimiTrupac}
-                                    className={`w-full py-6 text-white font-black rounded-2xl uppercase shadow-xl hover:opacity-90 transition-all text-sm tracking-widest disabled:opacity-40 disabled:cursor-not-allowed ${isEditingTrupac ? 'bg-amber-600 shadow-[0_0_20px_rgba(245,158,11,0.4)] border border-amber-400' : 'bg-theme-accent border border-transparent'}`}
-                                >
-                                    {isEditingTrupac ? '✅ SAČUVAJ IZMJENE TRUPCA' : '➕ DODAJ NA OTPREMNICU'}
-                                </button>
-                            </div>
+                            )}
                         </div>
                     </div>
 
@@ -1132,6 +1225,185 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
                         </div>
                     )}
                 </div>
+            )}
+
+            {fokusUnosOpen && !saas.isEditMode && typeof document !== 'undefined' && createPortal(
+                <div
+                    data-testid="prijem-fokus-modal"
+                    onClick={(e) => { if (e.target === e.currentTarget) setFokusUnosOpen(false); }}
+                    className="fixed inset-0 z-[1200] bg-slate-950/85 backdrop-blur-md flex items-stretch sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+                >
+                    <div
+                        className="bg-theme-card text-theme-text w-full sm:max-w-lg h-[100dvh] sm:h-auto sm:max-h-[92dvh] sm:rounded-3xl border-0 sm:border-2 border-theme-accent/60 shadow-2xl flex flex-col overflow-hidden"
+                        style={{ backgroundColor: saas.ui.boja_kartice || undefined, fontFamily: saas.ui.font_family || 'inherit' }}
+                    >
+                        {/* 1. KOMPAKTNA GORNJA TRAKA OTPREMNICE (SHRINK-0) */}
+                        <div className="shrink-0 px-3.5 py-2.5 bg-theme-panel border-b border-theme-border flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-xs font-black uppercase text-theme-accent truncate">
+                                        📋 {pHeader.otpremnica_broj || 'OTPREMNICA'}
+                                    </span>
+                                    <span className="text-[10px] font-bold text-theme-muted truncate">
+                                        • {pHeader.sumarija}{pHeader.odjel ? ` (${pHeader.odjel})` : ''}
+                                    </span>
+                                </div>
+                                <div className="text-[10px] font-black text-emerald-400">
+                                    Uneseno: {listaPrijema.length} kom • {formatBrojBHS(listaPrijema.reduce((s, t) => s + parseFloat(t.kontrolna_zapremina || t.zapremina || 0), 0), 2, { minDecimale: 2 })} m³
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                                {listaPrijema.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={zakljuciOtpremnicu}
+                                        className="px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[10px] uppercase tracking-wider shadow"
+                                    >
+                                        🏁 Zaključi
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    data-testid="prijem-fokus-close"
+                                    onClick={() => setFokusUnosOpen(false)}
+                                    aria-label="Zatvori prozor unosa trupaca"
+                                    className="w-9 h-9 rounded-xl bg-theme-card border border-theme-border text-theme-muted hover:text-white hover:bg-red-600 font-black text-sm flex items-center justify-center transition-colors"
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* POTVRDA ZADNJEG UNOSA BEZ NAPUŠTANJA PROZORA */}
+                        {zadnjiDodaniTrupac && (
+                            <div className="shrink-0 px-3.5 py-1.5 bg-emerald-950/60 border-b border-emerald-500/30 flex items-center justify-between text-[10px] font-black text-emerald-300">
+                                <span>
+                                    ✅ {zadnjiDodaniTrupac.isUpdate ? 'Izmijenjen' : 'Dodan'}: {zadnjiDodaniTrupac.id} (Pločica: {zadnjiDodaniTrupac.plocica}) — {zadnjiDodaniTrupac.m3} m³
+                                </span>
+                                <span className="text-emerald-400/80 font-mono">{zadnjiDodaniTrupac.vrijeme}</span>
+                            </div>
+                        )}
+
+                        {/* 2. SREDNJI RADNI DIO — DIZAJNIRAN DA STANE NA JEDAN EKRAN TELEFONA BEZ SKROLANJA */}
+                        <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5 flex flex-col justify-center gap-2.5">
+                            {/* QR SKENER TRAKA */}
+                            <div>
+                                <div className="flex items-center justify-between mb-1">
+                                    <label className="text-[9px] font-black uppercase tracking-widest text-theme-accent">
+                                        {isEditingTrupac ? `✏️ Uređivanje trupca: ${scan.toUpperCase()}` : '1. QR Kod / ID Trupca'}
+                                    </label>
+                                    {isEditingTrupac && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setScan('');
+                                                setForm(prev => ({ ...prev, broj_plocice: '', redni_broj: '', duzina: '', promjer: '', isKontrola: false, kontrolna_duzina: '', kontrolni_promjer: '' }));
+                                                setTimeout(() => refs.scan.current?.focus(), 60);
+                                            }}
+                                            className="text-[9px] font-black uppercase text-amber-400 hover:underline"
+                                        >
+                                            + Novi trupac
+                                        </button>
+                                    )}
+                                </div>
+                                <div className="flex bg-theme-panel border-2 border-theme-accent/50 rounded-xl overflow-hidden shadow-inner focus-within:border-theme-accent h-12 w-full">
+                                    <input
+                                        ref={refs.scan}
+                                        value={scan}
+                                        onChange={e => handleScanInput(e.target.value)}
+                                        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleScanInput(scan, true); } }}
+                                        className="flex-1 w-full min-w-0 px-3 bg-transparent text-center outline-none uppercase placeholder:text-theme-muted/40 tracking-widest text-lg font-black"
+                                        style={scannerStyle}
+                                        placeholder="ČEKAM SKEN..."
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => { setScanTarget('unos'); setIsScanning(true); }}
+                                        aria-label="Skeniraj QR kamerom"
+                                        className="shrink-0 w-14 bg-theme-accent text-white font-black hover:opacity-85 transition-colors text-xl flex items-center justify-center border-l border-theme-accent/50"
+                                    >
+                                        📷
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* KOMPAKTNA MREŽA POLJA TRUPCA (2x2 + VELIKE MJERE) */}
+                            <div className="grid grid-cols-12 gap-2 items-start">
+                                {aktivnaPoljaUnosa.map((polje) => (
+                                    <div key={polje.id} className="col-span-6 min-w-0">
+                                        {polje.label && (
+                                            <label className="block mb-1 text-center uppercase truncate" style={labelStyle}>
+                                                {polje.label}
+                                            </label>
+                                        )}
+                                        <div className="w-full min-w-0">
+                                            {renderPolje(polje, form, (key, val) => setForm(prev => ({ ...prev, [key]: val })))}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+
+                            {/* ZAPREMINA (PAPIR) + KOMPAKTNI PREKIDAČ ZA KONTROLU U ISTOM REDU */}
+                            <div className="flex items-center justify-between gap-2 bg-theme-panel px-3.5 py-2.5 rounded-xl border border-theme-border shadow-inner">
+                                <div>
+                                    <span className="text-[9px] text-theme-muted uppercase font-black block leading-none">Papir (m³)</span>
+                                    <span className="text-xl text-theme-accent font-black font-mono leading-tight">
+                                        {calculatedZapremina} <span className="text-xs">m³</span>
+                                    </span>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setForm({ ...form, isKontrola: !form.isKontrola })}
+                                    className={`px-3 py-2 rounded-xl uppercase text-[10px] font-black tracking-wider border transition-all flex items-center gap-1.5 ${form.isKontrola ? 'bg-amber-600 border-amber-400 text-white shadow' : 'bg-theme-card border-theme-border text-theme-muted hover:text-theme-text'}`}
+                                >
+                                    ⚖️ {form.isKontrola ? 'Kontrola UKLJ.' : 'Kontrola'}
+                                </button>
+                            </div>
+
+                            {/* KONTROLNO MJERENJE (OTVARA SE SAMO PO POTREBI) */}
+                            {form.isKontrola && (
+                                <div className="p-2.5 bg-amber-900/15 border border-amber-500/40 rounded-xl grid grid-cols-12 gap-2 items-end animate-in fade-in">
+                                    <div className="col-span-4 min-w-0">
+                                        <label className="text-[8px] text-amber-400 uppercase block mb-0.5 font-black text-center truncate">Stvarna L (m)</label>
+                                        <input type="number" min="0.1" step="0.1" value={form.kontrolna_duzina} onChange={e => setForm({ ...form, kontrolna_duzina: e.target.value })} className="w-full h-10 p-2 bg-theme-panel border border-amber-500/40 rounded-lg text-amber-400 outline-none text-center text-sm font-black [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" placeholder="0" />
+                                    </div>
+                                    <div className="col-span-4 min-w-0">
+                                        <label className="text-[8px] text-amber-400 uppercase block mb-0.5 font-black text-center truncate">Stvarni Ø (cm)</label>
+                                        <input type="number" min="1" step="1" value={form.kontrolni_promjer} onChange={e => setForm({ ...form, kontrolni_promjer: e.target.value })} className="w-full h-10 p-2 bg-theme-panel border border-amber-500/40 rounded-lg text-amber-400 outline-none text-center text-sm font-black [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" placeholder="0" />
+                                    </div>
+                                    <div className="col-span-4 text-right bg-theme-panel px-2.5 py-1.5 rounded-lg border border-amber-500/30">
+                                        <span className="text-[8px] text-amber-400 uppercase font-black block leading-none">Stvarno</span>
+                                        <span className="text-sm text-amber-400 font-black font-mono">{calculatedKontrolnaZapremina} m³</span>
+                                    </div>
+                                </div>
+                            )}
+
+                            {((form.duzina !== '' && Number(form.duzina) <= 0) || (form.promjer !== '' && Number(form.promjer) <= 0) || (form.isKontrola && ((form.kontrolna_duzina !== '' && Number(form.kontrolna_duzina) <= 0) || (form.kontrolni_promjer !== '' && Number(form.kontrolni_promjer) <= 0)))) && (
+                                <div data-testid="prijem-validation-alert" className="p-2 rounded-xl bg-red-950/50 border border-red-500 text-red-300 text-[11px] font-black text-center">
+                                    ⚠️ Dužina (m) i prečnik (cm) moraju biti veći od 0!
+                                </div>
+                            )}
+                        </div>
+
+                        {/* 3. FIKSNO DNO SA GLAVNIM DUGMETOM — UVIJEK VIDLJIVO BEZ SKROLANJA (SHRINK-0) */}
+                        <div className="shrink-0 p-3 bg-theme-panel border-t border-theme-border">
+                            <button
+                                ref={refs.btn_dodaj}
+                                type="button"
+                                disabled={
+                                    (form.duzina !== '' && (isNaN(Number(form.duzina)) || Number(form.duzina) <= 0)) ||
+                                    (form.promjer !== '' && (isNaN(Number(form.promjer)) || Number(form.promjer) <= 0)) ||
+                                    (form.isKontrola && ((form.kontrolna_duzina !== '' && Number(form.kontrolna_duzina) <= 0) || (form.kontrolni_promjer !== '' && Number(form.kontrolni_promjer) <= 0)))
+                                }
+                                onClick={snimiTrupac}
+                                className={`w-full py-4 text-white font-black rounded-2xl uppercase shadow-xl hover:opacity-95 active:scale-[0.99] transition-all text-xs sm:text-sm tracking-widest disabled:opacity-40 disabled:cursor-not-allowed ${isEditingTrupac ? 'bg-amber-600 border border-amber-400' : 'bg-theme-accent border border-transparent'}`}
+                            >
+                                {isEditingTrupac ? '✅ SAČUVAJ IZMJENE TRUPCA' : '➕ DODAJ NA OTPREMNICU'}
+                            </button>
+                        </div>
+                    </div>
+                </div>,
+                document.body
             )}
 
             {isScanning && <ScannerOverlay onScan={(text) => {
