@@ -1575,12 +1575,12 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                         <div
                             data-testid="pilana-fokus-modal"
                             onClick={(e) => { if (e.target === e.currentTarget) setPaketModalOpen(false); }}
-                            className="fixed inset-0 z-[1200] bg-slate-950/85 backdrop-blur-md flex items-stretch sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+                            className="fixed inset-0 z-[1200] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150"
                         >
                             <div
                                 id="package-form-area"
                                 data-ds="card"
-                                className="bg-theme-card text-theme-text w-full sm:max-w-lg h-[100dvh] sm:h-auto sm:max-h-[92dvh] sm:rounded-3xl border-0 sm:border-2 border-theme-accent/60 shadow-2xl flex flex-col overflow-hidden"
+                                className="bg-theme-card text-theme-text w-full max-w-[480px] max-h-[calc(100dvh-1rem)] sm:max-h-[92dvh] rounded-2xl sm:rounded-3xl border-2 border-theme-accent/60 shadow-2xl flex flex-col overflow-hidden"
                                 style={legacyCardBg ? { backgroundColor: legacyCardBg } : undefined}
                             >
                                 {/* 1. GORNJA FIKSNA TRAKA PAKETA (SHRINK-0) */}
@@ -1629,8 +1629,8 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                                     </div>
                                 )}
 
-                                {/* 2. SREDNJI RADNI DIO — SVE NA JEDNOM EKRANU TELEFONA BEZ SKROLANJA */}
-                                <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5 flex flex-col justify-center gap-2">
+                                {/* 2. SREDNJI RADNI DIO — JEDNAK IZGLED I PRILAGODLJIV SVAKOM EKRANU BEZ ODSIJECANJA */}
+                                <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 flex flex-col gap-2 custom-scrollbar">
                                     {/* UKUPNO U PAKETU (UNESENA JM + m³) — KOMPAKTNI 1-LINIJSKI PRIKAZ */}
                                     <div data-testid="pilana-package-totals" className="grid grid-cols-2 gap-2 bg-theme-panel p-2 rounded-xl border border-theme-border shadow-inner">
                                         <div className="bg-theme-card/85 px-2.5 py-1.5 rounded-lg border border-theme-border flex items-center justify-between gap-1 min-w-0">
