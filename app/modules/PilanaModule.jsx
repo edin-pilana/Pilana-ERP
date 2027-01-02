@@ -292,6 +292,10 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
     const [izlazDropdownOpen, setIzlazDropdownOpen] = useState(false);
     const izlazSearchRef = useRef(null);
     const [radniNalog, setRadniNalog] = useState('');
+    const [nalogPretraga, setNalogPretraga] = useState('');
+    const [zapocetiNaloziIds, setZapocetiNaloziIds] = useState([]);
+    const [izbaceniNaloziIds, setIzbaceniNaloziIds] = useState([]);
+    const [prikaziSvePaketeOverride, setPrikaziSvePaketeOverride] = useState(false);
     const [rnStavke, setRnStavke] = useState([]);
     const [katalog, setKatalog] = useState([]);
     const [aktivniNalozi, setAktivniNalozi] = useState([]);
@@ -302,6 +306,8 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
     const [activeEditItem, setActiveEditItem] = useState(null);
     const [updateMode, setUpdateMode] = useState('dodaj');
     const [paketModalOpen, setPaketModalOpen] = useState(false);
+    const [paketRezim, setPaketRezim] = useState('RN'); // 'RN' | 'SLOBODNO'
+    const [rucnoSlobodanPaket, setRucnoSlobodanPaket] = useState(false);
     const [prikaziStavkeUPaketu, setPrikaziStavkeUPaketu] = useState(false);
     const [zadnjaSnimljenaAkcija, setZadnjaSnimljenaAkcija] = useState(null);
 
@@ -327,6 +333,71 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
     const radniNalogRef = useRef(radniNalog);
     useEffect(() => { selectedIzlazIdRef.current = selectedIzlazId; }, [selectedIzlazId]);
     useEffect(() => { radniNalogRef.current = radniNalog; }, [radniNalog]);
+
+    const getZapocetiRnStorageKey = (masina) => `pilana_zapoceti_rn_${String(masina || 'DEFAULT').toUpperCase().trim()}`;
+    const getIzbaceniRnStorageKey = (masina) => `pilana_izbaceni_rn_${String(masina || 'DEFAULT').toUpperCase().trim()}`;
+
+    // Učitaj zapamćene započete radne naloge za aktivnu mašinu
+    useEffect(() => {
+        if (!header?.masina || typeof window === 'undefined') return;
+        try {
+            const saved = JSON.parse(localStorage.getItem(getZapocetiRnStorageKey(header.masina)) || '[]');
+            const dismissed = JSON.parse(localStorage.getItem(getIzbaceniRnStorageKey(header.masina)) || '[]');
+            setZapocetiNaloziIds(Array.isArray(saved) ? saved.filter(Boolean) : []);
+            setIzbaceniNaloziIds(Array.isArray(dismissed) ? dismissed.filter(Boolean) : []);
+        } catch {
+            setZapocetiNaloziIds([]);
+            setIzbaceniNaloziIds([]);
+        }
+    }, [header?.masina]);
+
+    const spasiZapoceteNaloge = (noviIds, noviIzbaceni = null) => {
+        const clean = [...new Set((noviIds || []).map(x => String(x || '').toUpperCase().trim()).filter(Boolean))];
+        setZapocetiNaloziIds(clean);
+        if (typeof window !== 'undefined' && header?.masina) {
+            localStorage.setItem(getZapocetiRnStorageKey(header.masina), JSON.stringify(clean));
+        }
+        if (noviIzbaceni !== null) {
+            const cleanDismissed = [...new Set((noviIzbaceni || []).map(x => String(x || '').toUpperCase().trim()).filter(Boolean))];
+            setIzbaceniNaloziIds(cleanDismissed);
+            if (typeof window !== 'undefined' && header?.masina) {
+                localStorage.setItem(getIzbaceniRnStorageKey(header.masina), JSON.stringify(cleanDismissed));
+            }
+        }
+    };
+
+    const dodajUZapoceteNaloge = (rnId) => {
+        const cleanId = String(rnId || '').toUpperCase().trim();
+        if (!cleanId || cleanId === 'SLOBODNA_ROBA') return;
+        setZapocetiNaloziIds(prev => {
+            const next = prev.includes(cleanId) ? prev : [...prev, cleanId];
+            if (typeof window !== 'undefined' && header?.masina) {
+                localStorage.setItem(getZapocetiRnStorageKey(header.masina), JSON.stringify(next));
+            }
+            return next;
+        });
+        setIzbaceniNaloziIds(prev => {
+            if (!prev.includes(cleanId)) return prev;
+            const next = prev.filter(x => x !== cleanId);
+            if (typeof window !== 'undefined' && header?.masina) {
+                localStorage.setItem(getIzbaceniRnStorageKey(header.masina), JSON.stringify(next));
+            }
+            return next;
+        });
+    };
+
+    const izbaciIzZapocetihNaloga = (rnId, e) => {
+        if (e) e.stopPropagation();
+        const cleanId = String(rnId || '').toUpperCase().trim();
+        if (!cleanId) return;
+        const nextZapoceti = zapocetiNaloziIds.filter(x => x !== cleanId);
+        const nextIzbaceni = izbaceniNaloziIds.includes(cleanId) ? izbaceniNaloziIds : [...izbaceniNaloziIds, cleanId];
+        spasiZapoceteNaloge(nextZapoceti, nextIzbaceni);
+        if (String(radniNalog || '').toUpperCase() === cleanId) {
+            setRadniNalog('');
+            setRnStavke([]);
+        }
+    };
 
     const zapisiU_Log = async (akcija, detalji) => {
         await supabase.from('sistem_audit_log').insert([{
@@ -572,6 +643,28 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
             });
 
             setAktivniPaketiInfo(list.sort((a, b) => b.id.localeCompare(a.id)));
+
+            // Automatski prikaži u "Započeti Radni Nalozi" sve naloge koji imaju trenutno otvorene pakete na ovoj mašini (osim ako ih je operater ručno izbacio sa table)
+            if (rnIds.length > 0 && typeof window !== 'undefined') {
+                let saved = [];
+                let dismissed = [];
+                try { saved = JSON.parse(localStorage.getItem(getZapocetiRnStorageKey(header.masina)) || '[]') || []; } catch {}
+                try { dismissed = JSON.parse(localStorage.getItem(getIzbaceniRnStorageKey(header.masina)) || '[]') || []; } catch {}
+                const dismissedSet = new Set(dismissed.map(x => String(x || '').toUpperCase().trim()));
+                let merged = [...saved.map(x => String(x || '').toUpperCase().trim()).filter(Boolean)];
+                let promjena = false;
+                rnIds.forEach(rid => {
+                    const cleanRid = String(rid || '').toUpperCase().trim();
+                    if (cleanRid && !merged.includes(cleanRid) && !dismissedSet.has(cleanRid)) {
+                        merged.push(cleanRid);
+                        promjena = true;
+                    }
+                });
+                if (promjena) {
+                    setZapocetiNaloziIds(merged);
+                    localStorage.setItem(getZapocetiRnStorageKey(header.masina), JSON.stringify(merged));
+                }
+            }
         } else {
             setAktivniPaketiInfo([]);
         }
@@ -598,7 +691,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         const isFazni = nalog.tip_naloga === 'FAZNI';
 
         const noveStavke = nalog.stavke_jsonb.map(st => {
-            const paketiStavke = paketiRN.filter(p => p.stavka_id === st.id);
+            const paketiStavke = paketiRN.filter(p => !p.je_nusproizvod && p.stavka_id === st.id);
 
             let izracunatoTotal = 0;
             let izracunatoFaza = 0;
@@ -629,7 +722,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         await supabase.from('radni_nalozi').update({ stavke_jsonb: noveStavke }).eq('id', rn_id);
     };
 
-    const handleNalogSelect = async (val) => {
+    const handleNalogSelect = async (val, { dodajUTablu = true } = {}) => {
         if (!val) {
             setRadniNalog('');
             setRnStavke([]);
@@ -637,10 +730,13 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         }
         const rnKey = val.toUpperCase().trim();
         setRadniNalog(rnKey);
+        setPrikaziSvePaketeOverride(false);
+        setNalogPretraga('');
+        if (dodajUTablu) dodajUZapoceteNaloge(rnKey);
         const { data: nalog } = await supabase.from('radni_nalozi').select('*').eq('id', rnKey).maybeSingle();
 
         if (nalog) {
-            const { data: proizvedeniPaketi } = await supabase.from('paketi').select('paket_id, stavka_id, naziv_proizvoda, debljina, sirina, duzina, jm, kolicina_ulaz, kolicina_final, masina').eq('broj_veze', rnKey);
+            const { data: proizvedeniPaketi } = await supabase.from('paketi').select('paket_id, stavka_id, naziv_proizvoda, debljina, sirina, duzina, jm, kolicina_ulaz, kolicina_final, masina, je_nusproizvod').eq('broj_veze', rnKey);
 
             const ucitaneStavke = nalog.stavke_jsonb || nalog.stavke || [];
             const tehnologija = nalog.tehnologija_jsonb || {};
@@ -700,7 +796,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
 
                     let relPaketi = proizvedeniPaketi || [];
                     if (isFazni) relPaketi = relPaketi.filter(p => p.masina?.toUpperCase() === header.masina?.toUpperCase());
-                    relPaketi = relPaketi.filter(p => p.stavka_id === s.id);
+                    relPaketi = relPaketi.filter(p => !p.je_nusproizvod && p.stavka_id === s.id);
 
                     const napravljenoM3 = relPaketi.reduce((sum, p) => sum + izracunajMjereRedaPaketa(p).m3, 0);
                     const napravljenoKom = Math.round(relPaketi.reduce((sum, p) => sum + izracunajMjereRedaPaketa(p).kom, 0));
@@ -723,6 +819,28 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         } else { prikaziDialog({ tip: 'greska', naslov: 'Greška', poruka: `Nalog ${val} ne postoji!`, onCancel: zatvoriDialog }); setRnStavke([]); return []; }
     };
 
+    // Pomoćna provjera da li proizvod + dimenzija (Deb x Šir x Duž) pripada nekoj stavci aktivnog Radnog Naloga
+    const pronadjiStavkuNalogaZaDimenziju = (listaStavki, { sifra = '', naziv = '', deb = '', sir = '', duz = '' } = {}) => {
+        if (!Array.isArray(listaStavki) || listaStavki.length === 0) return null;
+        const v = parseFloat(deb) || 0;
+        const s = parseFloat(sir) || 0;
+        const d = parseFloat(duz) || 0;
+        const normNaziv = String(naziv || '').trim().toUpperCase();
+        const normSifra = String(sifra || '').trim();
+
+        return listaStavki.find(rs => {
+            const nazivOk = (normSifra && String(rs.sifra_proizvoda || '').trim() === normSifra) ||
+                (normNaziv && String(rs.naziv_proizvoda || '').trim().toUpperCase() === normNaziv);
+            const imaRnDim = rs.debljinaNum > 0 && rs.sirinaNum > 0 && rs.duzinaNum > 0;
+            if (imaRnDim && v > 0 && s > 0 && d > 0) {
+                const dimOk = Math.abs(rs.debljinaNum - v) < 0.02 && Math.abs(rs.sirinaNum - s) < 0.02 && Math.abs(rs.duzinaNum - d) < 0.05;
+                if (!dimOk) return false;
+                return nazivOk || !normNaziv;
+            }
+            return nazivOk && !imaRnDim;
+        }) || null;
+    };
+
     const handleStavkaSelect = async (stavka) => {
         let deb = '', sir = '', duz = '';
         if (stavka.dimenzije && stavka.dimenzije !== 'Nema u katalogu') {
@@ -730,27 +848,39 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
             if (parts.length >= 3) { deb = parts[0].trim(); sir = parts[1].trim(); duz = parts[2].trim(); }
         }
 
+        const paketJeVecSlobodan = izlazPackageItems.length > 0 && (
+            !izlazPackageItems[0]?.rn_id && (!izlazPackageItems[0]?.broj_veze || izlazPackageItems[0]?.broj_veze === 'SLOBODNA_ROBA')
+        );
+
         // Provjeri postoji li već stavka u otvorenom paketu za ovu stavku naloga -> ako postoji, automatski aktiviraj Dodaj/Oduzmi!
-        const postojecaUPaketu = (izlazPackageItems || []).find(it =>
+        const postojecaUPaketu = !paketJeVecSlobodan && (izlazPackageItems || []).find(it =>
             (it.stavka_id && it.stavka_id === stavka.id) ||
             (it.naziv_proizvoda === stavka.naziv_proizvoda && String(it.debljina) === deb && String(it.sirina) === sir && String(it.duzina) === duz)
         );
 
         if (postojecaUPaketu) {
+            setPaketRezim('RN');
+            setRucnoSlobodanPaket(false);
             setPaketModalOpen(true);
             setPrikaziStavkeUPaketu(false);
             aktivirajStavkuZaDodajOduzmi(postojecaUPaketu, rnStavke, 'dodaj');
             return;
         }
 
+        if (!paketJeVecSlobodan) {
+            setPaketRezim('RN');
+            setRucnoSlobodanPaket(false);
+        }
         setActiveEditItem(null);
         setUpdateMode('dodaj');
         setForm({
             ...form,
             naziv: stavka.naziv_proizvoda, debljina: deb, sirina: sir, duzina: duz,
-            jm: stavka.jmUnos || 'kom', rn_jm: stavka.jm, rn_stavka_id: stavka.id,
+            jm: stavka.jmUnos || 'kom',
+            rn_jm: stavka.jm,
+            rn_stavka_id: paketJeVecSlobodan ? null : stavka.id,
             kolicina_ulaz: '',
-            naruceno: parseFloat(stavka.narucenoM3 || 0).toFixed(4)
+            naruceno: paketJeVecSlobodan ? 0 : parseFloat(stavka.narucenoM3 || 0).toFixed(4)
         });
         if (stavka.predlozene_oznake && stavka.predlozene_oznake.length > 0) setOdabraneOznake(stavka.predlozene_oznake); else setOdabraneOznake([]);
         setPaketModalOpen(true);
@@ -761,10 +891,15 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
     // Popunjava formu i otvara "+ Dodaj / - Oduzmi" mod za odabranu stavku otvorenog paketa
     const aktivirajStavkuZaDodajOduzmi = (item, svjezeRnStavke = null, mod = 'dodaj', fokusiraj = true) => {
         if (!item) return;
-        const listaStavki = svjezeRnStavke || rnStavke;
-        const povezanaStavka = item.stavka_id
+        const itemRn = item.rn_id || (item.broj_veze && item.broj_veze !== 'SLOBODNA_ROBA' ? item.broj_veze : '');
+        const jeSlobodanItem = !itemRn;
+        const listaStavki = jeSlobodanItem ? [] : (svjezeRnStavke || rnStavke);
+        const povezanaStavka = !jeSlobodanItem && (item.stavka_id
             ? listaStavki.find(rs => rs.id === item.stavka_id)
-            : listaStavki.find(rs => rs.naziv_proizvoda === item.naziv_proizvoda && (rs.dimenzije || '') === `${item.debljina}x${item.sirina}x${item.duzina}`);
+            : listaStavki.find(rs => rs.naziv_proizvoda === item.naziv_proizvoda && (rs.dimenzije || '') === `${item.debljina}x${item.sirina}x${item.duzina}`));
+
+        setPaketRezim(jeSlobodanItem ? 'SLOBODNO' : 'RN');
+        setRucnoSlobodanPaket(jeSlobodanItem);
 
         const defaultJm = String(item.jm || povezanaStavka?.jmUnos || 'kom').toLowerCase();
         setActiveEditItem(item);
@@ -777,8 +912,8 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
             duzina: item.duzina ?? '',
             jm: ['kom', 'm3', 'm2', 'm1'].includes(defaultJm) ? defaultJm : 'kom',
             rn_jm: povezanaStavka?.jm || prev.rn_jm || 'm3',
-            rn_stavka_id: item.stavka_id || povezanaStavka?.id || null,
-            naruceno: povezanaStavka ? parseFloat(povezanaStavka.narucenoM3 || 0).toFixed(4) : (item.planirano_m3 ?? 0),
+            rn_stavka_id: jeSlobodanItem ? null : (item.stavka_id || povezanaStavka?.id || null),
+            naruceno: jeSlobodanItem ? 0 : (povezanaStavka ? parseFloat(povezanaStavka.narucenoM3 || 0).toFixed(4) : (item.planirano_m3 ?? 0)),
             kolicina_ulaz: '',
         }));
         setOdabraneOznake(Array.isArray(item.oznake) ? item.oznake : []);
@@ -799,12 +934,16 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
             const rnVeza = rows[0].rn_id || (rows[0].broj_veze && rows[0].broj_veze !== 'SLOBODNA_ROBA' ? rows[0].broj_veze : '');
             let ucitaneRnStavke = rnStavke;
 
-            if (rnVeza && rnVeza.toUpperCase() !== String(radniNalogRef.current || '').toUpperCase()) {
-                ucitaneRnStavke = await handleNalogSelect(rnVeza);
-            } else if (!rnVeza && autoSelectEdit && radniNalogRef.current) {
-                // Ako je kliknut slobodan paket koji NEMA radni nalog, skini prethodni nalog da se ne pomiješaju norme!
-                setRadniNalog('');
-                setRnStavke([]);
+            if (rnVeza) {
+                setPaketRezim('RN');
+                setRucnoSlobodanPaket(false);
+                if (rnVeza.toUpperCase() !== String(radniNalogRef.current || '').toUpperCase()) {
+                    ucitaneRnStavke = await handleNalogSelect(rnVeza);
+                }
+            } else {
+                // Otvoren je SLOBODAN paket (Bez radnog naloga): zadrži izabrani radni nalog u pozadini na tabli, ali zaključaj ovaj paket u SLOBODNO da se nikada ne pomiješa s nalogom!
+                setPaketRezim('SLOBODNO');
+                setRucnoSlobodanPaket(true);
                 ucitaneRnStavke = [];
             }
 
@@ -815,13 +954,13 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                 aktivirajStavkuZaDodajOduzmi(rows[0], ucitaneRnStavke, 'dodaj', fokusiraj);
             }
         } else {
-            // Novokreirani (prazan) paket -> forma je u modu dodavanja prve stavke (očisti prethodno otvorenu stavku ako je bila u Dodaj/Oduzmi modu)
-            if (activeEditItem || autoSelectEdit) {
-                setForm({ naziv: '', debljina: '', sirina: '', duzina: '', kolicina_ulaz: '', jm: 'kom', rn_jm: 'm3', rn_stavka_id: null, naruceno: 0 });
-                setOdabraneOznake([]);
-            }
+            // Novokreirani (prazan) paket -> podrazumijevano prati aktivni nalog (ako postoji), ali operater jednim klikom ili izborom druge dimenzije može raditi Bez radnog naloga!
+            setForm({ naziv: '', debljina: '', sirina: '', duzina: '', kolicina_ulaz: '', jm: 'kom', rn_jm: 'm3', rn_stavka_id: null, naruceno: 0 });
+            setOdabraneOznake([]);
             setActiveEditItem(null);
             setUpdateMode('dodaj');
+            setPaketRezim(radniNalogRef.current ? 'RN' : 'SLOBODNO');
+            setRucnoSlobodanPaket(!radniNalogRef.current);
         }
     };
 
@@ -835,15 +974,44 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         return () => document.removeEventListener('mousedown', onOut);
     }, []);
 
+    // Detalji pločica "Započeti Radni Nalozi na mašini"
+    const zapocetiNaloziDetalji = useMemo(() => {
+        return zapocetiNaloziIds.map(rnId => {
+            const meta = aktivniNalozi.find(n => String(n.id || '').toUpperCase() === rnId) || {};
+            const paketiZaNalog = aktivniPaketiInfo.filter(p => String(p.rnId || '').toUpperCase() === rnId);
+            const otvorenoM3 = paketiZaNalog.reduce((s, p) => s + (parseFloat(p.m3) || 0), 0);
+            const kupac = meta.kupac_naziv || paketiZaNalog[0]?.kupac || '';
+            const stavkeBroj = Array.isArray(meta.stavke_jsonb) ? meta.stavke_jsonb.length : 0;
+            return {
+                id: rnId,
+                kupac,
+                tip: meta.tip_naloga || 'OBIČNI',
+                otvoreniPaketi: paketiZaNalog.length,
+                otvorenoM3,
+                stavkeBroj,
+            };
+        });
+    }, [zapocetiNaloziIds, aktivniNalozi, aktivniPaketiInfo]);
+
+    // Filtriranje pločica započetih paketa: kad je kliknut određeni Radni Nalog, prikaži pakete OD TOG NALOGA + pakete BEZ RADNOG NALOGA
+    const prikazaniZapocetiPaketi = useMemo(() => {
+        if (!radniNalog || prikaziSvePaketeOverride) return aktivniPaketiInfo;
+        const rnUpper = String(radniNalog).toUpperCase().trim();
+        return aktivniPaketiInfo.filter(p => !p.rnId || p.rnId === 'SLOBODNA_ROBA' || String(p.rnId).toUpperCase().trim() === rnUpper);
+    }, [aktivniPaketiInfo, radniNalog, prikaziSvePaketeOverride]);
+
+    const skriveniPaketiDrugihNalogaBroj = Math.max(0, aktivniPaketiInfo.length - prikazaniZapocetiPaketi.length);
+
     const filtriraniZapocetiPilana = useMemo(() => {
+        const bazaLista = prikazaniZapocetiPaketi;
         const q = normalizujZaPretragu(izlazScan);
         const tokeni = q ? q.split(/\s+/).filter(Boolean) : [];
-        if (tokeni.length === 0) return aktivniPaketiInfo;
+        if (tokeni.length === 0) return bazaLista;
         return aktivniPaketiInfo.filter((p) => {
-            const hay = normalizujZaPretragu(`${p.id || ''} ${p.proizvod || ''} ${p.dimenzija || ''} ${p.unesenoTekst || ''}`);
+            const hay = normalizujZaPretragu(`${p.id || ''} ${p.proizvod || ''} ${p.dimenzija || ''} ${p.unesenoTekst || ''} ${p.rnId || ''}`);
             return tokeni.every((t) => hay.includes(t));
         });
-    }, [aktivniPaketiInfo, izlazScan]);
+    }, [prikazaniZapocetiPaketi, aktivniPaketiInfo, izlazScan]);
 
     useEffect(() => {
         if (!paketModalOpen) return;
@@ -902,16 +1070,20 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
     const trenutniPaketZbir = useMemo(() => sumirajStavkePaketa(izlazPackageItems), [izlazPackageItems]);
 
     // Pronađi aktivnu stavku Radnog Naloga za trenutnu formu / odabrani paket (za prikaz Naručeno / Napravljeno / Još fali)
+    // Ako je odabran režim "SLOBODNO" (Bez radnog naloga), NIKADA ne prikazuj niti veži normu radnog naloga!
     const aktivnaNormaStavke = useMemo(() => {
+        if (paketRezim === 'SLOBODNO' || !radniNalog) return null;
         const uNovojDrugojDimenziji = !activeEditItem && izlazPackageItems.length > 0 && !form.rn_stavka_id && !form.naziv;
         if (uNovojDrugojDimenziji) return null;
         const stId = form.rn_stavka_id || activeEditItem?.stavka_id || (activeEditItem ? izlazPackageItems[0]?.stavka_id : null) || null;
         let rnSt = stId ? rnStavke.find(s => s.id === stId) : null;
         if (!rnSt && rnStavke.length > 0 && (form.naziv || activeEditItem?.naziv_proizvoda)) {
-            const trNaziv = form.naziv || activeEditItem?.naziv_proizvoda;
-            const trDim = `${form.debljina}x${form.sirina}x${form.duzina}`;
-            rnSt = rnStavke.find(s => s.naziv_proizvoda === trNaziv && s.dimenzije === trDim)
-                || rnStavke.find(s => s.naziv_proizvoda === trNaziv);
+            rnSt = pronadjiStavkuNalogaZaDimenziju(rnStavke, {
+                naziv: form.naziv || activeEditItem?.naziv_proizvoda,
+                deb: form.debljina || activeEditItem?.debljina,
+                sir: form.sirina || activeEditItem?.sirina,
+                duz: form.duzina || activeEditItem?.duzina,
+            });
         }
 
         const deb = parseFloat(form.debljina || activeEditItem?.debljina || 0);
@@ -992,7 +1164,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
             };
         }
         return null;
-    }, [form.rn_stavka_id, form.naziv, form.debljina, form.sirina, form.duzina, form.naruceno, activeEditItem, izlazPackageItems, rnStavke, radniNalog, trenutniPaketZbir.ukupnoM3, livePreracunM3, updateMode]);
+    }, [paketRezim, form.rn_stavka_id, form.naziv, form.debljina, form.sirina, form.duzina, form.naruceno, activeEditItem, izlazPackageItems, rnStavke, radniNalog, trenutniPaketZbir.ukupnoM3, livePreracunM3, updateMode]);
 
     const save = async () => {
         if (!brentista) return prikaziDialog({ tip: 'greska', naslov: 'Blokada', poruka: "ZABRANJENO: Molimo odaberite Brentistu prije snimanja paketa!", onCancel: zatvoriDialog });
@@ -1017,14 +1189,36 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
             ? parseFloat(unosKol.toFixed(6))
             : parseFloat((komada * vol1Kom).toFixed(6));
 
-        let isNusProizvod = false; let currentRnStavka = null;
-        const usedStavkaId = form.rn_stavka_id || (activeEditItem ? activeEditItem.stavka_id : null);
+        // Strogo razdvajanje: ako je paket u režimu "SLOBODNO" (Bez radnog naloga) ili dimenzija nije na nalogu, NIKADA ga ne veži za Radni Nalog!
+        let isNusProizvod = false;
+        let currentRnStavka = null;
+        let usedStavkaId = null;
 
-        if (usedStavkaId) {
-            currentRnStavka = rnStavke.find(rs => rs.id === usedStavkaId);
-            if (currentRnStavka && currentRnStavka.naziv_proizvoda !== (form.naziv || activeEditItem?.naziv_proizvoda)) isNusProizvod = true;
-        } else if (radniNalog) {
-            isNusProizvod = true;
+        if (paketRezim === 'RN' && radniNalog) {
+            const kandidatId = form.rn_stavka_id || (activeEditItem ? activeEditItem.stavka_id : null);
+            if (kandidatId) {
+                const nadjena = rnStavke.find(rs => rs.id === kandidatId) || null;
+                if (nadjena) {
+                    const imaRnDim = nadjena.debljinaNum > 0 && nadjena.sirinaNum > 0 && nadjena.duzinaNum > 0;
+                    const dimOdgovara = !imaRnDim || (Math.abs(nadjena.debljinaNum - v) < 0.02 && Math.abs(nadjena.sirinaNum - s) < 0.02 && Math.abs(nadjena.duzinaNum - d) < 0.05);
+                    if (dimOdgovara) {
+                        currentRnStavka = nadjena;
+                        usedStavkaId = nadjena.id;
+                    }
+                }
+            }
+            if (!currentRnStavka) {
+                const poMjeri = pronadjiStavkuNalogaZaDimenziju(rnStavke, {
+                    naziv: form.naziv || activeEditItem?.naziv_proizvoda,
+                    deb: v,
+                    sir: s,
+                    duz: d,
+                });
+                if (poMjeri) {
+                    currentRnStavka = poMjeri;
+                    usedStavkaId = poMjeri.id;
+                }
+            }
         }
 
         // Ako oduzimamo sa postojeće stavke, spriječi oduzimanje veće količine nego što postoji u toj stavci paketa
@@ -1084,8 +1278,10 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         const currentTrupciIds = logs ? [...new Set(logs.map(l => l.trupac_id))] : [];
 
         let error = null;
+        const paketJeZaNalog = Boolean(paketRezim === 'RN' && radniNalog && currentRnStavka);
 
         if (activeEditItem) {
+            const postojeciRn = activeEditItem.rn_id || (activeEditItem.broj_veze && activeEditItem.broj_veze !== 'SLOBODNA_ROBA' ? activeEditItem.broj_veze : '');
             const novaKolicinaFinal = updateMode === 'dodaj'
                 ? parseFloat(activeEditItem.kolicina_final || 0) + qtyZaPaket
                 : Math.max(0, parseFloat(activeEditItem.kolicina_final || 0) - qtyZaPaket);
@@ -1099,27 +1295,32 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
             const res = await supabase.from('paketi').update({
                 vrijeme_tekst: timeNow, snimio_korisnik: user?.ime_prezime,
                 brentista: brentista, viljuskarista: viljuskarista, radnici_pilana: radniciIzPilane, oznake: odabraneOznake.length > 0 ? odabraneOznake : activeEditItem.oznake,
-                broj_veze: radniNalog || activeEditItem.broj_veze,
-                rn_id: radniNalog || activeEditItem.broj_veze,
-                stavka_id: usedStavkaId || activeEditItem.stavka_id,
+                broj_veze: postojeciRn ? postojeciRn : 'SLOBODNA_ROBA',
+                rn_id: postojeciRn ? postojeciRn : null,
+                stavka_id: postojeciRn ? (activeEditItem.stavka_id || usedStavkaId) : null,
                 ulaz_trupci_ids: currentTrupciIds.length > 0 ? currentTrupciIds : activeEditItem.ulaz_trupci_ids,
-                planirano_m3: parseFloat(form.naruceno) || activeEditItem.planirano_m3 || 0,
+                planirano_m3: postojeciRn ? (parseFloat(form.naruceno) || activeEditItem.planirano_m3 || 0) : 0,
                 kolicina_ulaz: novaKolicinaUlaz,
                 kolicina_final: parseFloat(novaKolicinaFinal.toFixed(6))
             }).eq('id', activeEditItem.id);
             error = res.error;
             if (!error) await zapisiU_Log('IZMJENA_U_PAKETU', `Paket: ${selectedIzlazId}, Proizvod: ${activeEditItem.naziv_proizvoda}, Korekcija: ${updateMode === 'oduzmi' ? '-' : '+'}${qtyZaPaket.toFixed(4)} m³ (${updateMode})`);
         } else {
+            const upisBrojVeze = paketJeZaNalog ? radniNalog : 'SLOBODNA_ROBA';
+            const upisRnId = paketJeZaNalog ? radniNalog : null;
+            const upisStavkaId = paketJeZaNalog ? usedStavkaId : null;
+
             const payload = {
                 paket_id: selectedIzlazId, naziv_proizvoda: form.naziv, debljina: v, sirina: s, duzina: d,
                 kolicina_ulaz: form.kolicina_ulaz, jm: form.jm, kolicina_final: qtyZaPaket,
                 mjesto: header.mjesto, masina: header.masina,
                 snimio_korisnik: user?.ime_prezime, brentista: brentista, viljuskarista: viljuskarista, radnici_pilana: radniciIzPilane,
-                ulaz_trupci_ids: currentTrupciIds, broj_veze: radniNalog,
-                rn_id: radniNalog,
-                stavka_id: usedStavkaId,
-                vrijeme_tekst: timeNow, datum_yyyy_mm: header.datum, oznake: odabraneOznake, je_nusproizvod: isNusProizvod,
-                planirano_m3: parseFloat(form.naruceno) || 0
+                ulaz_trupci_ids: currentTrupciIds,
+                broj_veze: upisBrojVeze,
+                rn_id: upisRnId,
+                stavka_id: upisStavkaId,
+                vrijeme_tekst: timeNow, datum_yyyy_mm: header.datum, oznake: odabraneOznake, je_nusproizvod: false,
+                planirano_m3: paketJeZaNalog ? (parseFloat(form.naruceno) || 0) : 0
             };
 
             if (daLiJeOffline()) {
@@ -1167,13 +1368,19 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         if (error) return prikaziDialog({ tip: 'greska', naslov: 'Greška', poruka: error.message, onCancel: zatvoriDialog });
 
         const editedId = activeEditItem?.id || null;
+        const rnZaSinhronizaciju = activeEditItem
+            ? (activeEditItem.rn_id || (activeEditItem.broj_veze && activeEditItem.broj_veze !== 'SLOBODNA_ROBA' ? activeEditItem.broj_veze : ''))
+            : (paketJeZaNalog ? radniNalog : '');
+
         setZadnjaSnimljenaAkcija({
-            tekst: `${activeEditItem && updateMode === 'oduzmi' ? 'Oduzeto' : 'Dodano'} ${formatirajBrojZaJm(form.kolicina_ulaz, form.jm)} ${formatirajJmLabel(form.jm)} (${formatBrojBHS(qtyZaPaket, 3, { minDecimale: 3 })} m³)`,
+            tekst: `${activeEditItem && updateMode === 'oduzmi' ? 'Oduzeto' : 'Dodano'} ${formatirajBrojZaJm(form.kolicina_ulaz, form.jm)} ${formatirajJmLabel(form.jm)} (${formatBrojBHS(qtyZaPaket, 3, { minDecimale: 3 })} m³)${rnZaSinhronizaciju ? ` • ${rnZaSinhronizaciju}` : ' • Slobodan lager'}`,
             vrijeme: timeNow,
         });
-        if (radniNalog) {
-            await sinhronizujRadniNalog(radniNalog, header.masina);
-            await handleNalogSelect(radniNalog);
+        if (rnZaSinhronizaciju) {
+            await sinhronizujRadniNalog(rnZaSinhronizaciju, header.masina);
+            if (String(radniNalog || '').toUpperCase() === String(rnZaSinhronizaciju).toUpperCase()) {
+                await handleNalogSelect(rnZaSinhronizaciju, { dodajUTablu: false });
+            }
         }
 
         // Opcija B: Osvježi paket, OSTANI u otvorenom skočnom Fokus Prozoru i u "+ Dodaj / - Oduzmi" modu za taj paket!
@@ -1243,13 +1450,14 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                         poruka: `Paket ${pid} je uspješno zaključen.\nŽelite li odmah isprintati A5 deklaraciju za ovaj paket?`,
                         confirmText: '🖨️ DA, ŠTAMPAJ', cancelText: '✕ NE TREBA',
                         onConfirm: () => {
-                            const stavkaNaloga = rnStavke.find(s => s.naziv_proizvoda === stavkeZaPrint[0]?.naziv_proizvoda);
-                            if (stavkaNaloga && stavkaNaloga.isFazni) {
-                                supabase.from('radni_nalozi').select('tehnologija_jsonb').eq('id', radniNalog).single().then(({ data: rnDb }) => {
+                            const paketRnZaPrint = stavkeZaPrint[0]?.rn_id || (stavkeZaPrint[0]?.broj_veze && stavkeZaPrint[0]?.broj_veze !== 'SLOBODNA_ROBA' ? stavkeZaPrint[0]?.broj_veze : '');
+                            const stavkaNaloga = paketRnZaPrint ? rnStavke.find(s => s.id === stavkeZaPrint[0]?.stavka_id || s.naziv_proizvoda === stavkeZaPrint[0]?.naziv_proizvoda) : null;
+                            if (paketRnZaPrint && stavkaNaloga && stavkaNaloga.isFazni) {
+                                supabase.from('radni_nalozi').select('tehnologija_jsonb').eq('id', paketRnZaPrint).single().then(({ data: rnDb }) => {
                                     const teh = rnDb?.tehnologija_jsonb?.[stavkaNaloga.id] || [];
-                                    printFaznaDeklaracijaPaketa(pid, stavkeZaPrint, radniNalog, header.masina, teh);
+                                    printFaznaDeklaracijaPaketa(pid, stavkeZaPrint, paketRnZaPrint, header.masina, teh);
                                 });
-                            } else { printDeklaracijaPaketa(pid, stavkeZaPrint, radniNalog); }
+                            } else { printDeklaracijaPaketa(pid, stavkeZaPrint, paketRnZaPrint || 'SLOBODNA_ROBA'); }
                             zatvoriDialog();
                         },
                         onCancel: zatvoriDialog
@@ -1316,25 +1524,103 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                     </div>
 
                     <div data-ds="card" className="bg-theme-card p-6 rounded-[var(--radius-box)] shadow-2xl border border-theme-border backdrop-blur-[var(--glass-blur)] relative z-20 overflow-visible" style={legacyCardBg ? { backgroundColor: legacyCardBg } : undefined}>
-                        <div className="flex justify-between items-center mb-4">
-                            <h3 className="text-[10px] text-theme-accent uppercase font-black tracking-widest flex items-center gap-2">📋 Radni Nalog / Ponuda</h3>
-                            {radniNalog && <button onClick={() => { setRadniNalog(''); setRnStavke([]); }} className="text-[9px] text-red-400 hover:text-red-300 uppercase bg-red-900/20 px-2 py-1 rounded border border-red-500/30 transition-all font-black">✕ Ukloni</button>}
+                        <div className="flex justify-between items-center mb-3 gap-2">
+                            <h3 className="text-[10px] text-theme-accent uppercase font-black tracking-widest flex items-center gap-2">📋 Započeti Radni Nalozi ({zapocetiNaloziDetalji.length})</h3>
+                            {radniNalog && (
+                                <button
+                                    type="button"
+                                    onClick={() => { setRadniNalog(''); setRnStavke([]); }}
+                                    className="text-[9px] text-sky-300 hover:text-white uppercase bg-sky-900/30 hover:bg-sky-600 px-2.5 py-1 rounded-lg border border-sky-500/40 transition-all font-black"
+                                >
+                                    🆓 Poništi filter naloga
+                                </button>
+                            )}
                         </div>
 
                         <MasterSearch
                             data={aktivniNalozi}
                             poljaZaPretragu={['id', 'kupac_naziv']}
-                            value={radniNalog}
+                            value={nalogPretraga}
+                            onChange={val => setNalogPretraga(val)}
                             onSelect={n => handleNalogSelect(n.id)}
                             onScanClick={() => { setScanTarget('nalog'); setIsScanning(true); }}
-                            placeholder="Upiši broj naloga/ponude ili skeniraj..."
-                            renderItem={(n) => (
-                                <div>
-                                    <div className="text-xs font-black text-theme-text">{n.id}</div>
-                                    <div className="text-[10px] text-slate-400 mt-1">{n.kupac_naziv} | <span className="text-amber-400">{n.status}</span></div>
+                            placeholder="+ Dodaj radni nalog u rad (broj, kupac ili sken)..."
+                            renderItem={(n) => {
+                                const vecDodat = zapocetiNaloziIds.includes(String(n.id || '').toUpperCase());
+                                return (
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div>
+                                            <div className="text-xs font-black text-theme-text">{n.id}</div>
+                                            <div className="text-[10px] text-slate-400 mt-0.5">{n.kupac_naziv} | <span className="text-amber-400">{n.status}</span></div>
+                                        </div>
+                                        {vecDodat && <span className="text-[9px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 font-black uppercase shrink-0">✓ U radu</span>}
+                                    </div>
+                                );
+                            }}
+                        />
+
+                        {/* PLOČICE ZAPOČETIH RADNIH NALOGA NA MAŠINI (VIŠE NALOGA ISTOVREMENO) */}
+                        <div data-testid="pilana-zapoceti-nalozi-grid" className="mt-4 space-y-2">
+                            {zapocetiNaloziDetalji.length === 0 ? (
+                                <div className="p-3.5 rounded-xl border border-dashed border-theme-border text-center text-[11px] text-theme-muted font-bold">
+                                    Nema dodanih radnih naloga na tabli. Pretražite iznad za dodavanje jednog ili više naloga, ili radite slobodne pakete bez naloga.
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    {zapocetiNaloziDetalji.map(n => {
+                                        const isAktivanRn = String(radniNalog || '').toUpperCase() === n.id;
+                                        return (
+                                            <div
+                                                key={n.id}
+                                                data-testid={`pilana-rn-tile-${n.id}`}
+                                                onClick={() => {
+                                                    if (isAktivanRn) {
+                                                        setRadniNalog('');
+                                                        setRnStavke([]);
+                                                    } else {
+                                                        handleNalogSelect(n.id);
+                                                    }
+                                                }}
+                                                className={`cursor-pointer p-3 rounded-xl border-2 transition-all shadow-sm flex flex-col justify-between gap-1.5 ${
+                                                    isAktivanRn
+                                                        ? 'bg-purple-600/25 border-purple-400 shadow-[0_0_16px_rgba(168,85,247,0.3)]'
+                                                        : 'bg-theme-panel border-theme-border hover:border-purple-400/60'
+                                                }`}
+                                            >
+                                                <div className="flex items-start justify-between gap-1.5">
+                                                    <div className="min-w-0">
+                                                        <div className="text-xs font-black font-mono text-theme-text truncate flex items-center gap-1.5">
+                                                            <span className={`w-2 h-2 rounded-full shrink-0 ${isAktivanRn ? 'bg-purple-400 animate-pulse' : 'bg-slate-500'}`} />
+                                                            {n.id}
+                                                        </div>
+                                                        <div className="text-[10px] font-black text-amber-400 truncate mt-0.5">
+                                                            {n.kupac || 'Kupac'}
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        data-testid={`pilana-rn-remove-${n.id}`}
+                                                        onClick={(e) => izbaciIzZapocetihNaloga(n.id, e)}
+                                                        title="Izbaci nalog sa radne table (možeš ga ponovo dodati bilo kad)"
+                                                        className="w-6 h-6 rounded-lg bg-red-500/15 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 text-[10px] font-black flex items-center justify-center shrink-0 transition-colors"
+                                                    >
+                                                        ✕
+                                                    </button>
+                                                </div>
+                                                <div className="flex items-center justify-between text-[9px] font-black uppercase pt-1 border-t border-theme-border/60">
+                                                    <span className={isAktivanRn ? 'text-purple-300' : 'text-theme-muted'}>
+                                                        {isAktivanRn ? '✓ Aktivan filter' : 'Klikni za fokus'}
+                                                    </span>
+                                                    <span className={n.otvoreniPaketi > 0 ? 'text-emerald-400 font-mono' : 'text-theme-muted'}>
+                                                        📦 {n.otvoreniPaketi} otv.{n.otvorenoM3 > 0 ? ` (${formatBrojBHS(n.otvorenoM3, 3, { minDecimale: 3 })} m³)` : ''}
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             )}
-                        />
+                        </div>
 
                         {rnStavke.length > 0 && (
                             <div className="mt-4 space-y-2 border-t border-theme-border pt-4 max-h-[450px] overflow-y-auto pr-2 custom-scrollbar">
@@ -1452,11 +1738,39 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                         </div>
 
                         <div className="mt-8 pt-6 border-t border-theme-border">
-                            <label className="text-[10px] text-theme-muted uppercase font-black tracking-widest mb-3 block flex items-center gap-2">📦 Započeti Paketi (Spremni za nastavak):</label>
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                <label className="text-[10px] text-theme-muted uppercase font-black tracking-widest flex items-center gap-2 flex-wrap">
+                                    <span>📦 Započeti Paketi:</span>
+                                    {radniNalog && !prikaziSvePaketeOverride ? (
+                                        <span className="px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/40 text-[9px] font-black">
+                                            📋 {radniNalog} + 🆓 Bez naloga ({prikazaniZapocetiPaketi.length})
+                                        </span>
+                                    ) : (
+                                        <span className="px-2.5 py-0.5 rounded-full bg-theme-panel text-theme-accent border border-theme-border text-[9px] font-black">
+                                            Svi otvoreni na mašini ({aktivniPaketiInfo.length})
+                                        </span>
+                                    )}
+                                </label>
+                                {radniNalog && (skriveniPaketiDrugihNalogaBroj > 0 || prikaziSvePaketeOverride) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setPrikaziSvePaketeOverride(v => !v)}
+                                        className="text-[9px] font-black uppercase px-2.5 py-1 rounded-lg bg-theme-panel border border-theme-border text-theme-muted hover:text-theme-text transition-colors"
+                                    >
+                                        {prikaziSvePaketeOverride ? `Vrati filter (${radniNalog} + Bez RN)` : `👁️ Prikaži i ostale naloge (+${skriveniPaketiDrugihNalogaBroj})`}
+                                    </button>
+                                )}
+                            </div>
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 mt-4">
-                                {aktivniPaketiInfo.length === 0 && <div className="col-span-full text-xs text-theme-muted italic border border-dashed border-theme-border p-6 rounded-xl text-center">Trenutno nema započetih paketa na ovoj mašini...</div>}
-                                {aktivniPaketiInfo.map(p => {
+                                {prikazaniZapocetiPaketi.length === 0 && (
+                                    <div className="col-span-full text-xs text-theme-muted italic border border-dashed border-theme-border p-6 rounded-xl text-center">
+                                        {radniNalog
+                                            ? `Trenutno nema započetih paketa za nalog ${radniNalog} niti slobodnih paketa bez naloga.`
+                                            : 'Trenutno nema započetih paketa na ovoj mašini...'}
+                                    </div>
+                                )}
+                                {prikazaniZapocetiPaketi.map(p => {
                                     const isSel = selectedIzlazId === p.id;
                                     const nf = p.normaInfo;
                                     const nfJmLbl = nf ? formatirajJmLabel(nf.prikazJm) : '';
@@ -1481,9 +1795,13 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                                                     {p.stavke} {p.stavke === 1 ? 'stavka' : 'stavki'}
                                                 </span>
                                             </div>
-                                            {p.rnId && (
+                                            {p.rnId ? (
                                                 <div className={`text-[9px] font-black uppercase truncate mb-1 ${isSel ? 'text-amber-200' : 'text-purple-400'}`}>
                                                     📋 {p.rnId}{p.kupac ? ` • ${p.kupac}` : ''}
+                                                </div>
+                                            ) : (
+                                                <div className={`text-[9px] font-black uppercase truncate mb-1 ${isSel ? 'text-sky-100' : 'text-sky-400'}`}>
+                                                    🆓 Bez radnog naloga (Slobodan lager)
                                                 </div>
                                             )}
                                             <div data-ds="pkg-sub" className={`text-xs font-black mb-0.5 line-clamp-1 ${isSel ? 'text-white' : 'text-theme-accent'}`}>{p.dimenzija}</div>
@@ -1601,9 +1919,13 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                                                 {trenutniPaketZbir.brojStavki === 0 ? '✨ Novi' : `${trenutniPaketZbir.brojStavki} st.`}
                                             </span>
                                         </div>
-                                        {radniNalog && (
+                                        {paketRezim === 'RN' && radniNalog ? (
                                             <div className="text-[10px] font-black uppercase text-purple-400 truncate">
-                                                📋 {radniNalog}{aktivnaNormaStavke?.kupac ? ` • ${aktivnaNormaStavke.kupac}` : ''}
+                                                📋 Za nalog: {radniNalog}{aktivnaNormaStavke?.kupac ? ` • ${aktivnaNormaStavke.kupac}` : ''}
+                                            </div>
+                                        ) : (
+                                            <div className="text-[10px] font-black uppercase text-sky-400 truncate">
+                                                🆓 Slobodan paket (Bez radnog naloga)
                                             </div>
                                         )}
                                     </div>
@@ -1637,6 +1959,70 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
 
                                 {/* 2. SREDNJI RADNI DIO — JEDNAK IZGLED I PRILAGODLJIV SVAKOM EKRANU BEZ ODSIJECANJA */}
                                 <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 flex flex-col gap-2 custom-scrollbar">
+                                    {/* IZBOR NAMJENE KOD KREIRANJA NOVOG PAKETA DOK JE AKTIVAN RADNI NALOG: ZA NALOG ILI BEZ NALOGA (SLOBODAN LAGER) */}
+                                    {izlazPackageItems.length === 0 && radniNalog && (
+                                        <div data-testid="pilana-namjena-switch" className="grid grid-cols-2 gap-1.5 bg-theme-panel p-1 rounded-xl border border-theme-border">
+                                            <button
+                                                type="button"
+                                                data-testid="pilana-namjena-rn"
+                                                onClick={() => {
+                                                    setPaketRezim('RN');
+                                                    setRucnoSlobodanPaket(false);
+                                                    const poklapanje = pronadjiStavkuNalogaZaDimenziju(rnStavke, {
+                                                        naziv: form.naziv,
+                                                        deb: form.debljina,
+                                                        sir: form.sirina,
+                                                        duz: form.duzina,
+                                                    });
+                                                    if (poklapanje) {
+                                                        setForm(prev => ({
+                                                            ...prev,
+                                                            rn_stavka_id: poklapanje.id,
+                                                            rn_jm: poklapanje.jm,
+                                                            jm: poklapanje.jmUnos || prev.jm,
+                                                            naruceno: parseFloat(poklapanje.narucenoM3 || 0).toFixed(4),
+                                                        }));
+                                                    }
+                                                }}
+                                                className={`py-2 px-2 rounded-lg text-[10px] font-black uppercase truncate transition-all ${paketRezim === 'RN' ? 'bg-purple-600 text-white shadow' : 'text-theme-muted hover:text-theme-text'}`}
+                                            >
+                                                📋 Za {radniNalog}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                data-testid="pilana-namjena-slobodno"
+                                                onClick={() => {
+                                                    setPaketRezim('SLOBODNO');
+                                                    setRucnoSlobodanPaket(true);
+                                                    setForm(prev => ({ ...prev, rn_stavka_id: null, naruceno: 0 }));
+                                                }}
+                                                className={`py-2 px-2 rounded-lg text-[10px] font-black uppercase truncate transition-all ${paketRezim === 'SLOBODNO' ? 'bg-sky-600 text-white shadow' : 'text-theme-muted hover:text-theme-text'}`}
+                                            >
+                                                🆓 Bez naloga (Lager)
+                                            </button>
+                                        </div>
+                                    )}
+
+                                    {/* BRZI IZBOR STAVKE SA AKTIVNOG NALOGA KOD NOVOG PAKETA (1 KLIK) */}
+                                    {izlazPackageItems.length === 0 && paketRezim === 'RN' && radniNalog && rnStavke.length > 0 && (
+                                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 custom-scrollbar">
+                                            <span className="text-[8px] font-black uppercase text-purple-300 shrink-0">Stavke RN:</span>
+                                            {rnStavke.map(rs => {
+                                                const jeOva = form.rn_stavka_id === rs.id;
+                                                return (
+                                                    <button
+                                                        key={rs.id}
+                                                        type="button"
+                                                        onClick={() => handleStavkaSelect(rs)}
+                                                        className={`shrink-0 px-2.5 py-1 rounded-lg text-[9px] font-black border transition-all ${jeOva ? 'bg-purple-600 text-white border-purple-400' : 'bg-theme-panel text-theme-text border-theme-border hover:border-purple-400'}`}
+                                                    >
+                                                        {rs.dimenzije !== 'Nema u katalogu' ? `${rs.dimenzije} • ` : ''}{rs.naziv_proizvoda}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+
                                     {/* UKUPNO U PAKETU (UNESENA JM + m³) — KOMPAKTNI 1-LINIJSKI PRIKAZ */}
                                     <div data-testid="pilana-package-totals" className="grid grid-cols-2 gap-2 bg-theme-panel p-2 rounded-xl border border-theme-border shadow-inner">
                                         <div className="bg-theme-card/85 px-2.5 py-1.5 rounded-lg border border-theme-border flex items-center justify-between gap-1 min-w-0">
@@ -1853,7 +2239,15 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                                                     value={form.naziv}
                                                     onChange={(val) => setForm(prev => ({ ...prev, naziv: val }))}
                                                     onSelect={(k) => {
-                                                        const rnMatch = rnStavke.find(rs => rs.sifra_proizvoda === k.sifra || rs.naziv_proizvoda === k.naziv);
+                                                        const paketVecSlobodan = izlazPackageItems.length > 0 && (!izlazPackageItems[0]?.rn_id && (!izlazPackageItems[0]?.broj_veze || izlazPackageItems[0]?.broj_veze === 'SLOBODNA_ROBA'));
+                                                        const rnMatch = (!rucnoSlobodanPaket && !paketVecSlobodan && radniNalog)
+                                                            ? pronadjiStavkuNalogaZaDimenziju(rnStavke, { sifra: k.sifra, naziv: k.naziv, deb: k.visina, sir: k.sirina, duz: k.duzina })
+                                                            : null;
+
+                                                        if (!rucnoSlobodanPaket && !paketVecSlobodan && radniNalog) {
+                                                            setPaketRezim(rnMatch ? 'RN' : 'SLOBODNO');
+                                                        }
+
                                                         setForm(prev => ({
                                                             ...prev,
                                                             naziv: k.naziv,
@@ -1878,9 +2272,33 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                                             </div>
 
                                             <div className="grid grid-cols-3 gap-2">
-                                                <DimBox label="Deb (cm)" val={form.debljina} set={v => setForm({ ...form, debljina: v })} disabled={false} />
-                                                <DimBox label="Šir (cm)" val={form.sirina} set={v => setForm({ ...form, sirina: v })} disabled={false} />
-                                                <DimBox label="Duž (cm)" val={form.duzina} set={v => setForm({ ...form, duzina: v })} disabled={false} />
+                                                <DimBox label="Deb (cm)" val={form.debljina} set={v => {
+                                                    const rnMatch = (!rucnoSlobodanPaket && radniNalog && izlazPackageItems.length === 0)
+                                                        ? pronadjiStavkuNalogaZaDimenziju(rnStavke, { naziv: form.naziv, deb: v, sir: form.sirina, duz: form.duzina })
+                                                        : null;
+                                                    if (!rucnoSlobodanPaket && radniNalog && izlazPackageItems.length === 0 && v && form.sirina && form.duzina) {
+                                                        setPaketRezim(rnMatch ? 'RN' : 'SLOBODNO');
+                                                    }
+                                                    setForm(prev => ({ ...prev, debljina: v, rn_stavka_id: rnMatch ? rnMatch.id : (izlazPackageItems.length === 0 ? null : prev.rn_stavka_id), naruceno: rnMatch ? parseFloat(rnMatch.narucenoM3 || 0).toFixed(4) : (izlazPackageItems.length === 0 ? 0 : prev.naruceno) }));
+                                                }} disabled={false} />
+                                                <DimBox label="Šir (cm)" val={form.sirina} set={v => {
+                                                    const rnMatch = (!rucnoSlobodanPaket && radniNalog && izlazPackageItems.length === 0)
+                                                        ? pronadjiStavkuNalogaZaDimenziju(rnStavke, { naziv: form.naziv, deb: form.debljina, sir: v, duz: form.duzina })
+                                                        : null;
+                                                    if (!rucnoSlobodanPaket && radniNalog && izlazPackageItems.length === 0 && form.debljina && v && form.duzina) {
+                                                        setPaketRezim(rnMatch ? 'RN' : 'SLOBODNO');
+                                                    }
+                                                    setForm(prev => ({ ...prev, sirina: v, rn_stavka_id: rnMatch ? rnMatch.id : (izlazPackageItems.length === 0 ? null : prev.rn_stavka_id), naruceno: rnMatch ? parseFloat(rnMatch.narucenoM3 || 0).toFixed(4) : (izlazPackageItems.length === 0 ? 0 : prev.naruceno) }));
+                                                }} disabled={false} />
+                                                <DimBox label="Duž (cm)" val={form.duzina} set={v => {
+                                                    const rnMatch = (!rucnoSlobodanPaket && radniNalog && izlazPackageItems.length === 0)
+                                                        ? pronadjiStavkuNalogaZaDimenziju(rnStavke, { naziv: form.naziv, deb: form.debljina, sir: form.sirina, duz: v })
+                                                        : null;
+                                                    if (!rucnoSlobodanPaket && radniNalog && izlazPackageItems.length === 0 && form.debljina && form.sirina && v) {
+                                                        setPaketRezim(rnMatch ? 'RN' : 'SLOBODNO');
+                                                    }
+                                                    setForm(prev => ({ ...prev, duzina: v, rn_stavka_id: rnMatch ? rnMatch.id : (izlazPackageItems.length === 0 ? null : prev.rn_stavka_id), naruceno: rnMatch ? parseFloat(rnMatch.narucenoM3 || 0).toFixed(4) : (izlazPackageItems.length === 0 ? 0 : prev.naruceno) }));
+                                                }} disabled={false} />
                                             </div>
                                         </div>
                                     )}
@@ -1968,7 +2386,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                                                                     <div className="text-xs font-black text-emerald-400 font-mono">{item.kolicina_final} m³</div>
                                                                     <div className="text-[9px] text-theme-muted">{item.kolicina_ulaz} {item.jm}</div>
                                                                 </div>
-                                                                <button type="button" onClick={(e) => { e.stopPropagation(); printDeklaracijaPaketa(item.paket_id, [item], radniNalog); }} className="px-2 py-1.5 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600 hover:text-white text-[10px] font-black border border-blue-500/30" title="Print etikete">🖨️</button>
+                                                                <button type="button" onClick={(e) => { e.stopPropagation(); const rnItem = item.rn_id || (item.broj_veze && item.broj_veze !== 'SLOBODNA_ROBA' ? item.broj_veze : 'SLOBODNA_ROBA'); printDeklaracijaPaketa(item.paket_id, [item], rnItem); }} className="px-2 py-1.5 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600 hover:text-white text-[10px] font-black border border-blue-500/30" title="Print etikete">🖨️</button>
                                                                 <button type="button" onClick={(e) => obrisiStavkuIzPaketa(item, e)} className="px-2 py-1.5 rounded-lg bg-red-900/30 text-red-400 hover:bg-red-600 hover:text-white text-[10px] font-black border border-red-500/30" title="Obriši stavku">🗑️</button>
                                                             </div>
                                                         </div>

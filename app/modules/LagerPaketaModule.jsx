@@ -440,8 +440,10 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
         if (!upitRN || pronadjeniNalozi.length === 0) return [];
         return pronadjeniNalozi.slice(0, 50).map(nalog => {
             const mojiRedovi = (sviPaketiRaw || []).filter(p =>
-                String(p.broj_veze || '').toUpperCase() === String(nalog.id).toUpperCase() ||
-                String(p.rn_id || '').toUpperCase() === String(nalog.id).toUpperCase()
+                !p.je_nusproizvod &&
+                String(p.broj_veze || '').toUpperCase() !== 'SLOBODNA_ROBA' &&
+                (String(p.broj_veze || '').toUpperCase() === String(nalog.id).toUpperCase() ||
+                String(p.rn_id || '').toUpperCase() === String(nalog.id).toUpperCase())
             );
             // Priprema po stavci: dimenzija, JM default (katalog) + JM iz RN-a, trazeno
             const stavkePrep = (nalog.stavke_jsonb || []).map(st => {
