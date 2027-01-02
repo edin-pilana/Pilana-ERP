@@ -30,6 +30,7 @@ export default function MasterSearch({
     // je renderovao svih 1000+ naloga i zamrzavao mobitel. Default 100.
     maxPrikaz = 100,
     onEnterNoMatch = null,
+    clearOnSelect = false,
 }) {
     const [open, setOpen] = useState(false);
     const [search, setSearch] = useState(value || '');
@@ -70,9 +71,9 @@ export default function MasterSearch({
 
     const selectItem = (item) => {
         const val = item?.[poljaZaPretragu[0]] ?? '';
-        setSearch(val);
+        setSearch(clearOnSelect ? '' : val);
         setOpen(false);
-        if (onChange) onChange(val);
+        if (onChange) onChange(clearOnSelect ? '' : val);
         if (onSelect) onSelect(item);
         inputRef.current?.blur();
     };

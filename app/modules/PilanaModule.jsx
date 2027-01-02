@@ -1541,6 +1541,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                             data={aktivniNalozi}
                             poljaZaPretragu={['id', 'kupac_naziv']}
                             value={nalogPretraga}
+                            clearOnSelect={true}
                             onChange={val => setNalogPretraga(val)}
                             onSelect={n => handleNalogSelect(n.id)}
                             onScanClick={() => { setScanTarget('nalog'); setIsScanning(true); }}
