@@ -11,6 +11,8 @@ import SettingsModule from './SettingsModule';
 import { printDokument } from '../utils/printHelpers';
 import { izracunajKarticuKupca, mozeUredjivatiKreditniLimit, DOZVOLA_KREDITNI_LIMIT } from '../utils/kupacKreditHelpers';
 import { posaljiDokumentWhatsApp, posaljiDokumentEmail } from '../utils/shareHelpers';
+import { POTVRDE_MODUL_KEY, izgradiUrlDigitalnePotvrde, kljucPotvrdeDokumenta } from '../utils/digitalnaPotvrdaHelpers';
+import PotvrdaDokazModal from '../components/PotvrdaDokazModal';
 import { ucitajFscPostavke, generisiFscPdfHtml, izracunajFscEudrZaOtpremnicu, izracunajTezinuTereta, GUSTOCA_DRVETA_KG_M3 } from '../utils/ekoFscHelpers';
 import { escapeHtml, formatBrojBHS } from '../utils/dateHelpers';
 import { useSaaS } from '../utils/useSaaS';
@@ -213,6 +215,8 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
     });
 
     const [stavke, setStavke] = useState([]);
+    const [potvrdeMapa, setPotvrdeMapa] = useState({});
+    const [dokazModalInfo, setDokazModalInfo] = useState(null);
     const [isEditingOtpremnica, setIsEditingOtpremnica] = useState(false);
     const [skenerInput, setSkenerInput] = useState('');
     const [paketScanInput, setPaketScanInput] = useState('');
@@ -234,13 +238,14 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
     const load = async () => {
         setLoadingData(true);
         try {
-            const [kRes, catRes, rnRes, ponRes, otpRes, pakRes] = await Promise.all([
+            const [kRes, catRes, rnRes, ponRes, otpRes, pakRes, potRes] = await Promise.all([
                 supabase.from('kupci').select('*').order('naziv'),
                 supabase.from('katalog_proizvoda').select('*').order('sifra'),
                 supabase.from('radni_nalozi').select('*').neq('status', 'OBRISANO').order('datum', { ascending: false }),
                 supabase.from('ponude').select('*').neq('status', 'OBRISANO').order('datum', { ascending: false }),
                 supabase.from('otpremnice').select('*').order('datum', { ascending: false }),
-                supabase.from('paketi').select('*').not('closed_at', 'is', null).is('otpremnica_id', null).gt('kolicina_final', 0).order('created_at', { ascending: false })
+                supabase.from('paketi').select('*').not('closed_at', 'is', null).is('otpremnica_id', null).gt('kolicina_final', 0).order('created_at', { ascending: false }),
+                supabase.from('ui_postavke').select('postavke_jsonb').eq('modul_ime', POTVRDE_MODUL_KEY).maybeSingle()
             ]);
 
             setKupci(kRes.data || []);
@@ -249,6 +254,7 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
             setPonude(ponRes.data || []);
             const sveOtp = otpRes.data || [];
             setOtpremnice(sveOtp);
+            setPotvrdeMapa((potRes?.data?.postavke_jsonb && typeof potRes.data.postavke_jsonb === 'object') ? potRes.data.postavke_jsonb : {});
 
             // Grupiši slobodne pakete na lageru po paket_id
             const siroviPaketi = pakRes.data || [];
@@ -898,6 +904,75 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
         return `${d}.${m}.${y}.`;
     };
 
+    // 🟢 DIREKTNA INTERNA POTVRDA U ERP-u ("Isporučeno i prihvaćeno") — bez čekanja na kupčev sken QR koda!
+    const potvrdiOtpremnicuInterno = async (o, e) => {
+        if (e) e.stopPropagation();
+        try {
+            let konacneStavke = Array.isArray(o.stavke_jsonb) ? o.stavke_jsonb.map(s => ({ ...s })) : [];
+            if (o.status !== 'ISPORUČENO') {
+                konacneStavke = await izvrsiSkidanjeSaLageraZaStavke(o.id, konacneStavke);
+                const { error: upErr } = await supabase
+                    .from('otpremnice')
+                    .update({ status: 'ISPORUČENO', stavke_jsonb: konacneStavke })
+                    .eq('id', o.id);
+                if (upErr) {
+                    return toast.error(formatDbError(upErr, 'Otpremnica'));
+                }
+            }
+
+            const res = await fetch('/api/potvrda', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    tip: 'otpremnica',
+                    id: o.id,
+                    nacin: 'INTERNA_POTVRDA_ERP',
+                    potvrdioIme: currentUser.ime_prezime || 'Uprava ERP',
+                    napomena: 'Potvrđeno u ERP-u: Roba isporučena i prihvaćena',
+                }),
+            }).then((r) => r.json());
+
+            if (res?.ok) {
+                toast.success(`✅ Otpremnica ${o.id} je potvrđena kao ISPORUČENA I PRIHVAĆENA!`);
+                await load();
+            } else {
+                toast.error(res?.error || 'Greška pri potvrdi otpremnice.');
+            }
+        } catch (err) {
+            toast.error('Greška pri internoj potvrdi otpremnice.');
+        }
+    };
+
+    const otvoriDokazIliLinkOtpremnice = (o, e) => {
+        if (e) e.stopPropagation();
+        const kljuc = kljucPotvrdeDokumenta('otpremnica', o.id);
+        setDokazModalInfo({
+            naslovDokumenta: `OTPREMNICA ${o.id} — ${o.kupac_naziv || ''}`,
+            potvrda: potvrdeMapa[kljuc] || null,
+            linkUrl: izgradiUrlDigitalnePotvrde('otpremnica', o.id),
+        });
+    };
+
+    const podijeliOtpremnicuKupcu = (o, kanal, e) => {
+        if (e) e.stopPropagation();
+        const kObj = kupci.find((k) => k.naziv === o.kupac_naziv);
+        const ukM3 = (o.stavke_jsonb || []).reduce((s, x) => s + izracunajStavkuM3(x), 0);
+        const podaciShare = {
+            tip: 'OTPREMNICA',
+            broj: o.id,
+            datum: formatirajDatum(o.datum),
+            kupac: o.kupac_naziv,
+            stavke: o.stavke_jsonb || [],
+            ukupnoTekst: `${ukM3.toFixed(3)} m³`,
+            napomena: o.napomena || '',
+        };
+        if (kanal === 'whatsapp') {
+            posaljiDokumentWhatsApp(podaciShare, kObj?.rabati_jsonb?.kontakt?.telefon || '');
+        } else {
+            posaljiDokumentEmail(podaciShare, kObj?.rabati_jsonb?.kontakt?.email || '');
+        }
+    };
+
     const kreirajPDF = () => kreirajPDFPrivremeni({ ...form, stavke_jsonb: stavke });
 
     const izracunajStavkuM3 = (x) => {
@@ -1101,6 +1176,14 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
             {showBrziKupac && <div className="fixed inset-0 z-[200] bg-[#090e17]/95 flex flex-col p-4 overflow-y-auto backdrop-blur-md"><SettingsModule onExit={() => { setShowBrziKupac(false); load(); }} lockedTab="kupci" /></div>}
             {showBrziKatalog && <div className="fixed inset-0 z-[200] bg-[#090e17]/95 flex flex-col p-4 overflow-y-auto backdrop-blur-md"><SettingsModule onExit={() => { setShowBrziKatalog(false); load(); }} lockedTab="katalog" /></div>}
             <PametniDialog {...dialog} />
+            {dokazModalInfo && (
+                <PotvrdaDokazModal
+                    potvrda={dokazModalInfo.potvrda}
+                    linkUrl={dokazModalInfo.linkUrl}
+                    naslovDokumenta={dokazModalInfo.naslovDokumenta}
+                    onClose={() => setDokazModalInfo(null)}
+                />
+            )}
             <MasterHeader header={header} setHeader={setHeader} onExit={onExit} color="text-orange-500" user={user} modulIme="otpremnice" saas={saas} hideMasina={true} />
 
             {/* MODAL ZA ODABIR PAKETA SA LAGERA I DJELIMIČNO RASTURANJE */}
@@ -1449,6 +1532,7 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-h-[600px] overflow-y-auto pr-2 custom-scrollbar">
                         {otpremnice.map(o => {
                             const ukM3 = (o.stavke_jsonb || []).reduce((s, x) => s + izracunajStavkuM3(x), 0);
+                            const pot = potvrdeMapa[kljucPotvrdeDokumenta('otpremnica', o.id)];
                             return (
                                 <div key={o.id} onClick={() => pokreniIzmjenuOtpremnice(o)} className="p-4 bg-theme-panel border border-theme-border hover:border-orange-500 rounded-2xl cursor-pointer transition-all shadow-md flex flex-col justify-between">
                                     <div className="flex justify-between items-start border-b border-theme-border pb-2 mb-2">
@@ -1456,15 +1540,52 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
                                             <p className="text-orange-400 font-black text-sm">{o.id}</p>
                                             <p className="text-theme-text font-bold text-xs mt-1">{o.kupac_naziv}</p>
                                             {o.vozac && <p className="text-[10px] text-slate-400 mt-0.5">🚛 Vozač: {o.vozac} {o.registracija ? `(${o.registracija})` : ''}</p>}
+                                            {pot && (
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => otvoriDokazIliLinkOtpremnice(o, e)}
+                                                    className="mt-1.5 text-[9px] px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-black uppercase hover:bg-emerald-600 hover:text-white transition-all"
+                                                >
+                                                    {pot.nacin_potvrde === 'INTERNA_POTVRDA_ERP'
+                                                        ? `✅ Isporučeno & Prihvaćeno (${pot.potvrdio_ime})`
+                                                        : `🔐 Kupac potvrdio: ${pot.potvrdio_ime}`}
+                                                </button>
+                                            )}
                                         </div>
                                         <div className="text-right">
-                                            <span className={`text-[9px] px-2 py-0.5 rounded font-black uppercase ${o.status === 'ISPORUČENO' ? 'bg-emerald-900/30 text-emerald-400 border border-emerald-500/30' : 'bg-amber-900/30 text-amber-400 border border-amber-500/30'}`}>{o.status || 'ISPORUČENO'}</span>
+                                            <span className={`text-[9px] px-2 py-0.5 rounded font-black uppercase ${pot ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-400/50' : o.status === 'ISPORUČENO' ? 'bg-emerald-900/30 text-emerald-400 border border-emerald-500/30' : 'bg-amber-900/30 text-amber-400 border border-amber-500/30'}`}>
+                                                {pot ? 'PRIHVAĆENO ✅' : (o.status || 'ISPORUČENO')}
+                                            </span>
                                             <p className="text-emerald-400 font-black text-base mt-1">{ukM3.toFixed(3)} m³</p>
                                             <p className="text-[9px] text-slate-500">{formatirajDatum(o.datum)}</p>
                                         </div>
                                     </div>
-                                    <div className="flex justify-end gap-2 mt-2">
-                                        <button onClick={(e) => { e.stopPropagation(); kreirajPDFPrivremeni(o); }} className="px-3 py-1.5 bg-theme-card border border-theme-border text-theme-text hover:bg-white hover:text-black rounded-lg text-[9px] font-black uppercase">🖨️ PDF</button>
+                                    <div className="flex flex-wrap justify-between items-center gap-1.5 mt-2">
+                                        {!pot ? (
+                                            <button
+                                                type="button"
+                                                data-testid={`otpremnica-potvrdi-interno-${o.id}`}
+                                                onClick={(e) => potvrdiOtpremnicuInterno(o, e)}
+                                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[9px] font-black uppercase shadow-md transition-all"
+                                                title="Potvrdi direktno u ERP-u da je roba isporučena i prihvaćena"
+                                            >
+                                                ✅ Potvrdi Isporučeno & Prihvaćeno
+                                            </button>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                onClick={(e) => otvoriDokazIliLinkOtpremnice(o, e)}
+                                                className="px-2.5 py-1.5 bg-emerald-950/50 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600 hover:text-white rounded-lg text-[9px] font-black uppercase transition-all"
+                                            >
+                                                🛡️ Certifikat Potvrde
+                                            </button>
+                                        )}
+                                        <div className="flex items-center gap-1.5 ml-auto">
+                                            <button type="button" onClick={(e) => podijeliOtpremnicuKupcu(o, 'whatsapp', e)} title="Pošalji kupcu na WhatsApp sa linkom za potvrdu" className="px-2.5 py-1.5 bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600 hover:text-white rounded-lg text-[9px] font-black uppercase">💬 WA</button>
+                                            <button type="button" onClick={(e) => podijeliOtpremnicuKupcu(o, 'email', e)} title="Pošalji kupcu na Email sa linkom za potvrdu" className="px-2.5 py-1.5 bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600 hover:text-white rounded-lg text-[9px] font-black uppercase">✉️ Mail</button>
+                                            <button type="button" onClick={(e) => otvoriDokazIliLinkOtpremnice(o, e)} title="QR link za kupčevu potvrdu na mobitelu" className="px-2.5 py-1.5 bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600 hover:text-white rounded-lg text-[9px] font-black uppercase">🔗 Link</button>
+                                            <button type="button" onClick={(e) => { e.stopPropagation(); kreirajPDFPrivremeni(o); }} className="px-2.5 py-1.5 bg-theme-card border border-theme-border text-theme-text hover:bg-white hover:text-black rounded-lg text-[9px] font-black uppercase">🖨️ PDF</button>
+                                        </div>
                                     </div>
                                 </div>
                             );

@@ -1,5 +1,6 @@
 "use client";
 import { toast } from 'sonner';
+import { izgradiUrlDigitalnePotvrde } from './digitalnaPotvrdaHelpers';
 
 const cleanPhone = (tel) => {
     const digits = String(tel || '').replace(/[^\d+]/g, '');
@@ -10,7 +11,7 @@ const cleanPhone = (tel) => {
     return digits;
 };
 
-export function generisiTekstDokumenta({ tip, broj, datum, kupac, stavke = [], ukupnoTekst = '', rok = '', napomena = '' }) {
+export function generisiTekstDokumenta({ tip, broj, datum, kupac, stavke = [], ukupnoTekst = '', rok = '', napomena = '', kontaktTag = '' }) {
     const redovi = (stavke || [])
         .slice(0, 12)
         .map((s, i) => {
@@ -22,6 +23,12 @@ export function generisiTekstDokumenta({ tip, broj, datum, kupac, stavke = [], u
 
     const viseStavki = (stavke || []).length > 12 ? `\n... i još ${stavke.length - 12} stavki` : '';
 
+    const podrzavaDigitalnuPotvrdu =
+        broj && (String(tip || '').toUpperCase().includes('PONUD') || String(tip || '').toUpperCase().includes('OTPREM'));
+    const potvrdaLink = podrzavaDigitalnuPotvrdu
+        ? izgradiUrlDigitalnePotvrde(tip, broj, { kontakt: kontaktTag })
+        : '';
+
     return [
         `Poštovani ${kupac || ''},`,
         ``,
@@ -32,6 +39,7 @@ export function generisiTekstDokumenta({ tip, broj, datum, kupac, stavke = [], u
         redovi ? `Stavke:\n${redovi}${viseStavki}` : '',
         ukupnoTekst ? `\nUkupno: *${ukupnoTekst}*` : '',
         napomena ? `Napomena: ${napomena}` : '',
+        potvrdaLink ? `\n🔗 Digitalni pregled i potvrda dokumenta na mobitelu:\n${potvrdaLink}` : '',
         ``,
         `Srdačan pozdrav,`,
         `TTM d.o.o.`,
@@ -42,20 +50,20 @@ export function generisiTekstDokumenta({ tip, broj, datum, kupac, stavke = [], u
 
 export function posaljiDokumentWhatsApp(podaci, telefon = '') {
     if (typeof window === 'undefined') return;
-    const tekst = generisiTekstDokumenta(podaci);
+    const tekst = generisiTekstDokumenta({ ...podaci, kontaktTag: telefon ? `WhatsApp:${telefon}` : 'WhatsApp' });
     const broj = cleanPhone(telefon);
     const url = broj
         ? `https://wa.me/${broj}?text=${encodeURIComponent(tekst)}`
         : `https://wa.me/?text=${encodeURIComponent(tekst)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
-    toast.success('WhatsApp poruka je pripremljena!');
+    toast.success('WhatsApp poruka sa linkom za digitalnu potvrdu je pripremljena!');
 }
 
 export function posaljiDokumentEmail(podaci, email = '') {
     if (typeof window === 'undefined') return;
     const subject = `${podaci.tip || 'Dokument'} ${podaci.broj || ''} — TTM d.o.o.`;
-    const body = generisiTekstDokumenta(podaci).replace(/\*/g, '');
+    const body = generisiTekstDokumenta({ ...podaci, kontaktTag: email ? `Email:${email}` : 'Email' }).replace(/\*/g, '');
     const mailto = `mailto:${encodeURIComponent(email || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
     window.location.href = mailto;
-    toast.success('Email nacrt je otvoren!');
+    toast.success('Email nacrt sa linkom za digitalnu potvrdu je otvoren!');
 }

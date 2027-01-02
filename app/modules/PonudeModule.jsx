@@ -12,6 +12,8 @@ import SettingsModule from './SettingsModule';
 import { printDokument } from '../utils/printHelpers';
 import { izracunajKarticuKupca } from '../utils/kupacKreditHelpers';
 import { posaljiDokumentWhatsApp, posaljiDokumentEmail } from '../utils/shareHelpers';
+import { POTVRDE_MODUL_KEY, izgradiUrlDigitalnePotvrde, kljucPotvrdeDokumenta } from '../utils/digitalnaPotvrdaHelpers';
+import PotvrdaDokazModal from '../components/PotvrdaDokazModal';
 import { useSaaS } from '../utils/useSaaS';
 import { toast } from 'sonner';
 
@@ -114,6 +116,8 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
     const [kupci, setKupci] = useState([]);
     const [katalog, setKatalog] = useState([]);
     const [ponude, setPonude] = useState([]);
+    const [potvrdeMapa, setPotvrdeMapa] = useState({});
+    const [dokazModalInfo, setDokazModalInfo] = useState(null);
     const [superadminLogs, setSuperadminLogs] = useState([]);
     const [pretragaPonuda, setPretragaPonuda] = useState('');
     const [isScanning, setIsScanning] = useState(false);
@@ -184,7 +188,12 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
             return svjeziKupci.find(c => c.id === prev.id || c.naziv === prev.naziv) || prev;
         });
         const {data: cat} = await supabase.from('katalog_proizvoda').select('*').order('sifra'); setKatalog(cat||[]);
-        const {data: p} = await supabase.from('ponude').select('*').neq('status', 'OBRISANO').order('datum', { ascending: false }); setPonude(p||[]);
+        const [{data: p}, potRes] = await Promise.all([
+            supabase.from('ponude').select('*').neq('status', 'OBRISANO').order('datum', { ascending: false }),
+            supabase.from('ui_postavke').select('postavke_jsonb').eq('modul_ime', POTVRDE_MODUL_KEY).maybeSingle(),
+        ]);
+        setPonude(p||[]);
+        setPotvrdeMapa((potRes?.data?.postavke_jsonb && typeof potRes.data.postavke_jsonb === 'object') ? potRes.data.postavke_jsonb : {});
         if (currentUser.uloga === 'superadmin' || currentUser.uloga === 'admin') { 
             const {data: logs} = await supabase.from('sistem_audit_log').select('*').eq('akcija', 'RUČNA_IZMJENA_RABATA').order('vrijeme', { ascending: false }).limit(10); 
             setSuperadminLogs(logs || []); 
@@ -650,8 +659,54 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
     const promijeniStatusBrzo = async (p, noviStatus) => {
         await supabase.from('ponude').update({ status: noviStatus }).eq('id', p.id);
         await sinhronizujAvansPonude(p.id, noviStatus, p.depozit);
+        if (noviStatus === 'POTVRĐENA') {
+            const kljuc = kljucPotvrdeDokumenta('ponuda', p.id);
+            if (!potvrdeMapa[kljuc]) {
+                fetch('/api/potvrda', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        tip: 'ponuda',
+                        id: p.id,
+                        nacin: 'INTERNA_POTVRDA_ERP',
+                        potvrdioIme: currentUser.ime_prezime || 'Uprava ERP',
+                        napomena: 'Potvrđeno interno u ERP-u',
+                    }),
+                }).then(() => load()).catch(() => {});
+            }
+        }
         await zapisiU_Log('STATUS_PONUDE', `Ponuda ${p.id} prebačena u ${noviStatus}`);
         load();
+    };
+
+    const otvoriDokazIliLinkPonude = (p, e) => {
+        if (e) e.stopPropagation();
+        const kljuc = kljucPotvrdeDokumenta('ponuda', p.id);
+        setDokazModalInfo({
+            naslovDokumenta: `PONUDA ${p.id} — ${p.kupac_naziv || ''}`,
+            potvrda: potvrdeMapa[kljuc] || null,
+            linkUrl: izgradiUrlDigitalnePotvrde('ponuda', p.id),
+        });
+    };
+
+    const podijeliPonuduKupcu = (p, kanal, e) => {
+        if (e) e.stopPropagation();
+        const kObj = kupci.find((k) => k.naziv === p.kupac_naziv);
+        const podaciShare = {
+            tip: 'PONUDA',
+            broj: p.id,
+            datum: formatirajDatum(p.datum),
+            kupac: p.kupac_naziv,
+            stavke: p.stavke_jsonb || [],
+            ukupnoTekst: `${p.ukupno_sa_pdv || p.ukupno_bez_pdv || 0} ${p.valuta || 'KM'}`,
+            rok: formatirajDatum(p.rok_vazenja),
+            napomena: p.napomena || '',
+        };
+        if (kanal === 'whatsapp') {
+            posaljiDokumentWhatsApp(podaciShare, kObj?.rabati_jsonb?.kontakt?.telefon || '');
+        } else {
+            posaljiDokumentEmail(podaciShare, kObj?.rabati_jsonb?.kontakt?.email || '');
+        }
     };
     const resetFormu = () => { setForm({ id: generisiID(), kupac_naziv: '', datum: new Date().toISOString().split('T')[0], rok_vazenja: new Date(new Date().setDate(new Date().getDate() + 7)).toISOString().split('T')[0], nacin_placanja: 'Virmanski', valuta: 'KM', paritet: 'FCA Srebrenik', depozit: '', napomena: '', status: 'NA ODLUČIVANJU', rn_modifikovan: false, ukljuciPDV: true }); setStavke([]); setOdabraniKupac(null); setIsEditingPonuda(false); setPovezaniRN(null); setGlobalRabat(''); };
     const formatirajDatum = (isoString) => { if(!isoString) return ''; const [y, m, d] = isoString.split('T')[0].split('-'); return `${d}.${m}.${y}.`; };
@@ -838,6 +893,14 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
     return (
         <div className="p-4 max-w-6xl mx-auto space-y-6 font-bold animate-in fade-in" style={{ color: saas.ui.boja_slova || undefined, fontFamily: saas.ui.font_family || 'inherit' }}>
             <PametniDialog {...dialog} />
+            {dokazModalInfo && (
+                <PotvrdaDokazModal
+                    potvrda={dokazModalInfo.potvrda}
+                    linkUrl={dokazModalInfo.linkUrl}
+                    naslovDokumenta={dokazModalInfo.naslovDokumenta}
+                    onClose={() => setDokazModalInfo(null)}
+                />
+            )}
             {showBrziKupac && <div className="fixed inset-0 z-[200] bg-[#090e17]/95 flex flex-col p-4 overflow-y-auto backdrop-blur-md animate-in fade-in"><SettingsModule onExit={() => { setShowBrziKupac(false); load(); }} lockedTab="kupci" /></div>}
             {showBrziKatalog && <div className="fixed inset-0 z-[200] bg-[#090e17]/95 flex flex-col p-4 overflow-y-auto backdrop-blur-md animate-in fade-in"><SettingsModule onExit={() => { setShowBrziKatalog(false); load(); }} lockedTab="katalog" /></div>}
 
@@ -1206,7 +1269,9 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
                             <h3 className="text-emerald-500 font-black uppercase text-xs mb-4 flex justify-between"><span>✅ POTVRĐENE PONUDE</span> <span className="bg-emerald-900/40 px-2 rounded">{filtriranePonude.filter(p => p.status === 'POTVRĐENA').length}</span></h3>
                             <div className="space-y-3 max-h-[600px] overflow-y-auto pr-2 custom-scrollbar">
                                 {filtriranePonude.filter(p => p.status === 'POTVRĐENA').length === 0 && <p className="text-center text-slate-500 text-xs py-10 border-2 border-dashed border-theme-border rounded-xl">Nema potvrđenih ponuda.</p>}
-                                {filtriranePonude.filter(p => p.status === 'POTVRĐENA').map(p => (
+                                {filtriranePonude.filter(p => p.status === 'POTVRĐENA').map(p => {
+                                    const pot = potvrdeMapa[kljucPotvrdeDokumenta('ponuda', p.id)];
+                                    return (
                                     <div key={p.id} className="p-4 bg-theme-panel border border-emerald-500/20 rounded-2xl cursor-pointer hover:border-emerald-500 transition-all shadow-md">
                                         <div className="flex justify-between items-start border-b border-theme-border pb-2 mb-2 cursor-pointer" onClick={() => pokreniIzmjenuPonude(p)}>
                                             <div>
@@ -1215,17 +1280,29 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
                                                     {p.rn_modifikovan && <span className="text-[8px] bg-red-600 text-white px-2 py-0.5 rounded animate-pulse">⚠️ ČEKA ODOBRENJE</span>}
                                                 </p>
                                                 <p className="text-slate-400 text-xs font-bold mt-1">{p.kupac_naziv}</p>
+                                                {pot && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => otvoriDokazIliLinkPonude(p, e)}
+                                                        className="mt-1.5 text-[9px] px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-black uppercase hover:bg-emerald-600 hover:text-white transition-all"
+                                                    >
+                                                        {pot.nacin_potvrde === 'INTERNA_POTVRDA_ERP' ? `✅ Interno: ${pot.potvrdio_ime}` : `🔐 Kupac potvrdio: ${pot.potvrdio_ime}`}
+                                                    </button>
+                                                )}
                                             </div>
                                             <div className="text-right"><p className="text-emerald-400 font-black text-lg">{p.ukupno_sa_pdv} {p.valuta}</p><p className="text-[9px] text-slate-500 uppercase">{formatirajDatum(p.datum)}</p></div>
                                         </div>
-                                        <div className="flex flex-wrap justify-between items-center gap-2 mt-2">
-                                            <button onClick={()=>promijeniStatusBrzo(p, 'NA ODLUČIVANJU')} className="text-[9px] text-slate-400 bg-theme-card border border-theme-border px-3 py-1.5 rounded-lg hover:bg-amber-900/50 hover:text-amber-400 transition-all shadow-sm">Vrati ↩</button>
-                                            <button onClick={(e)=>kreirajRadniNalogIzPonude(p, e)} className="text-[9px] bg-purple-600/20 border border-purple-500/40 text-purple-300 hover:bg-purple-600 hover:text-white px-3 py-1.5 rounded-lg font-black uppercase transition-all shadow-sm">⚙️ U Radni Nalog</button>
-                                            <button onClick={(e)=>{e.stopPropagation(); kreirajPDFPrivremeni(p);}} className="text-[9px] bg-theme-card border border-theme-border text-theme-text hover:bg-white hover:text-black px-3 py-1.5 rounded-lg font-black uppercase transition-all">🖨️ PDF</button>
-                                            <button onClick={(e)=>{e.stopPropagation(); setBrisanjePonudeModal(p);}} className="text-[9px] bg-red-900/20 border border-red-500/30 text-red-400 hover:bg-red-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black">🗑️</button>
+                                        <div className="flex flex-wrap justify-between items-center gap-1.5 mt-2">
+                                            <button onClick={()=>promijeniStatusBrzo(p, 'NA ODLUČIVANJU')} className="text-[9px] text-slate-400 bg-theme-card border border-theme-border px-2.5 py-1.5 rounded-lg hover:bg-amber-900/50 hover:text-amber-400 transition-all shadow-sm">Vrati ↩</button>
+                                            <button onClick={(e)=>kreirajRadniNalogIzPonude(p, e)} className="text-[9px] bg-purple-600/20 border border-purple-500/40 text-purple-300 hover:bg-purple-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase transition-all shadow-sm">⚙️ U RN</button>
+                                            <button onClick={(e)=>podijeliPonuduKupcu(p, 'whatsapp', e)} title="Pošalji ponudu i link za potvrdu na WhatsApp" className="text-[9px] bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase">💬 WA</button>
+                                            <button onClick={(e)=>podijeliPonuduKupcu(p, 'email', e)} title="Pošalji ponudu i link za potvrdu na Email" className="text-[9px] bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase">✉️ Mail</button>
+                                            <button onClick={(e)=>otvoriDokazIliLinkPonude(p, e)} title="Link za QR potvrdu i certifikat dokaza" className="text-[9px] bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase">🔗 Dokaz</button>
+                                            <button onClick={(e)=>{e.stopPropagation(); kreirajPDFPrivremeni(p);}} className="text-[9px] bg-theme-card border border-theme-border text-theme-text hover:bg-white hover:text-black px-2.5 py-1.5 rounded-lg font-black uppercase transition-all">🖨️ PDF</button>
+                                            <button onClick={(e)=>{e.stopPropagation(); setBrisanjePonudeModal(p);}} className="text-[9px] bg-red-900/20 border border-red-500/30 text-red-400 hover:bg-red-600 hover:text-white px-2 py-1.5 rounded-lg font-black">🗑️</button>
                                         </div>
                                     </div>
-                                ))}
+                                )})}
                             </div>
                         </div>
                         <div className="space-y-6">
@@ -1239,10 +1316,13 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
                                                 <div><p className="text-theme-text text-sm font-black">{p.id}</p><p className="text-slate-400 text-xs font-bold mt-1">{p.kupac_naziv}</p></div>
                                                 <div className="text-right"><p className="text-emerald-400 font-black text-lg">{p.ukupno_sa_pdv} {p.valuta}</p><p className="text-[9px] text-slate-500 uppercase">{formatirajDatum(p.datum)}</p></div>
                                             </div>
-                                            <div className="flex gap-2 items-center mt-2">
-                                                <button onClick={()=>promijeniStatusBrzo(p, 'POTVRĐENA')} className="flex-1 text-[9px] text-white font-black bg-emerald-600 px-3 py-1.5 rounded-lg hover:bg-emerald-500 transition-all shadow-md uppercase tracking-widest">Potvrdi Ponudu ✅</button>
-                                                <button onClick={(e)=>{e.stopPropagation(); kreirajPDFPrivremeni(p);}} className="text-[9px] bg-theme-card border border-theme-border text-theme-text hover:bg-white hover:text-black px-3 py-1.5 rounded-lg font-black uppercase">🖨️</button>
-                                                <button onClick={(e)=>{e.stopPropagation(); setBrisanjePonudeModal(p);}} className="text-[9px] bg-red-900/20 border border-red-500/30 text-red-400 hover:bg-red-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black">🗑️</button>
+                                            <div className="flex flex-wrap gap-1.5 items-center mt-2">
+                                                <button onClick={()=>promijeniStatusBrzo(p, 'POTVRĐENA')} className="flex-1 min-w-[115px] text-[9px] text-white font-black bg-emerald-600 px-3 py-1.5 rounded-lg hover:bg-emerald-500 transition-all shadow-md uppercase tracking-wider">Potvrdi Ponudu ✅</button>
+                                                <button onClick={(e)=>podijeliPonuduKupcu(p, 'whatsapp', e)} title="Pošalji kupcu na WhatsApp za digitalnu potvrdu" className="text-[9px] bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase">💬 WA</button>
+                                                <button onClick={(e)=>podijeliPonuduKupcu(p, 'email', e)} title="Pošalji kupcu na Email za digitalnu potvrdu" className="text-[9px] bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase">✉️</button>
+                                                <button onClick={(e)=>otvoriDokazIliLinkPonude(p, e)} title="Otvori / kopiraj QR link za potvrdu" className="text-[9px] bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase">🔗</button>
+                                                <button onClick={(e)=>{e.stopPropagation(); kreirajPDFPrivremeni(p);}} className="text-[9px] bg-theme-card border border-theme-border text-theme-text hover:bg-white hover:text-black px-2.5 py-1.5 rounded-lg font-black uppercase">🖨️</button>
+                                                <button onClick={(e)=>{e.stopPropagation(); setBrisanjePonudeModal(p);}} className="text-[9px] bg-red-900/20 border border-red-500/30 text-red-400 hover:bg-red-600 hover:text-white px-2 py-1.5 rounded-lg font-black">🗑️</button>
                                             </div>
                                         </div>
                                     ))}

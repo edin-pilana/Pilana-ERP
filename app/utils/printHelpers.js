@@ -1,6 +1,7 @@
 import { supabase } from './supabaseClient';
 import { toast } from 'sonner';
 import { toLocalIso, escapeHtml, prikazDatumaBHS, formatirajHtmlBHS, formatBrojBHS } from './dateHelpers';
+import { izgradiUrlDigitalnePotvrde } from './digitalnaPotvrdaHelpers';
 
 export const POSTAVKE = {
     imeAplikacije: "TTM DOO ERP",
@@ -78,7 +79,12 @@ export const printDokument = async (tipDokumenta, brojDokumenta, datum, htmlSadr
     iframe.style.visibility = 'hidden';
     document.body.appendChild(iframe);
 
-    const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${encodeURIComponent(brojDokumenta || '')}`;
+    const qrPayload =
+        options?.qrVerifyUrl ||
+        ((tipDokumenta === 'PONUDA' || tipDokumenta === 'OTPREMNICA') && brojDokumenta
+            ? izgradiUrlDigitalnePotvrde(tipDokumenta, brojDokumenta)
+            : (brojDokumenta || ''));
+    const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${encodeURIComponent(qrPayload)}`;
     const autoFitFnBody = `
         (function() {
             var AUTO_FIT = ${autoFitSinglePage ? 'true' : 'false'};
