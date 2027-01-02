@@ -1,7 +1,26 @@
 import { NextResponse } from 'next/server';
 import { jsPDF } from 'jspdf';
 import { supabase } from '../../../utils/supabaseClient';
-import { jeQaTestniZapis } from '../../../utils/smartReminders';
+
+const jeQaTestniIdServer = (val) => {
+    const s = String(val || '').toUpperCase().trim();
+    if (!s) return false;
+    return (
+        /^QA\d*[-_]/i.test(s) ||
+        /^OWNQA\d*[-_]/i.test(s) ||
+        /^E2E[-_]/i.test(s) ||
+        /^TEST[-_]/i.test(s) ||
+        /^DEMO[-_]/i.test(s) ||
+        s.includes('QA-TEST') ||
+        s.includes('QA_TEST') ||
+        s.includes('MOMENTIC QA')
+    );
+};
+
+const jeQaTestniZapis = (row) => {
+    if (!row || typeof row !== 'object') return false;
+    return [row.id, row.paket_id, row.trupac_id, row.broj_veze, row.rn_id, row.otpremnica_broj, row.kupac_naziv, row.sumarija, row.naziv_proizvoda, row.opis].some(jeQaTestniIdServer);
+};
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
