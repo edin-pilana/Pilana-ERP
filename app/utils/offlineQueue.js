@@ -37,13 +37,20 @@ export function daLiJeMreznaGreska(error) {
         msg.includes('networkerror') ||
         msg.includes('network request failed') ||
         msg.includes('load failed') ||
+        msg.includes('fetch failed') ||
         msg.includes('err_internet_disconnected')
     );
 }
 
 /**
- * Dodaje operaciju iz hale u lokalni red čekanja kad nestane interneta.
- * Tipovi: 'PROREZ_TRUPAC' | 'PILANA_PAKET_INSERT'
+ * Dodaje operaciju iz hale/placa u lokalni red čekanja kad nestane interneta ili Wi-Fi signala.
+ * Podržani tipovi:
+ * - 'PRIJEM_TRUPAC_UPSERT'
+ * - 'PROREZ_TRUPAC'
+ * - 'PILANA_PAKET_INSERT'
+ * - 'PILANA_PAKET_UPDATE'
+ * - 'DORADA_PAKET_INSERT'
+ * - 'DORADA_PAKET_UPDATE'
  */
 export function dodajUOfflineRed(stavka) {
     const lista = ucitajOfflineRed();
@@ -54,7 +61,7 @@ export function dodajUOfflineRed(stavka) {
     };
     const nova = [...lista, zapis];
     sacuvajOfflineRed(nova);
-    toast.warning(`📶 Nema interneta — "${zapis.opis || zapis.tip}" je sigurno sačuvano lokalno i poslaće se automatski čim se signal vrati!`);
+    toast.warning(`📶 Nema Wi-Fi signala — "${zapis.opis || zapis.tip}" je sačuvano na uređaju i automatski će se upisati u bazu čim se veza vrati!`);
     return zapis;
 }
 
@@ -67,7 +74,7 @@ export function ukloniIzOfflineReda(queueId) {
 let syncInProgress = false;
 
 /**
- * Pokušava sinhronizovati sve stavke iz offline reda čim se konekcija vrati.
+ * Pokušava sinhronizovati sve stavke iz offline reda po FIFO redoslijedu čim se konekcija vrati.
  */
 export async function sinhronizujOfflineRed({ silentIfEmpty = true } = {}) {
     if (typeof window === 'undefined' || syncInProgress) return { synced: 0, remaining: ucitajOfflineRed().length };
@@ -75,7 +82,7 @@ export async function sinhronizujOfflineRed({ silentIfEmpty = true } = {}) {
 
     const lista = ucitajOfflineRed();
     if (lista.length === 0) {
-        if (!silentIfEmpty) toast.info('Offline red je prazan — sve je sinhronizovano! ✅');
+        if (!silentIfEmpty) toast.info('Offline red je prazan — svi unosi iz pogona su sinhronizovani! ✅');
         return { synced: 0, remaining: 0 };
     }
 
@@ -86,7 +93,15 @@ export async function sinhronizujOfflineRed({ silentIfEmpty = true } = {}) {
     try {
         for (const item of lista) {
             try {
-                if (item.tip === 'PROREZ_TRUPAC') {
+                if (item.tip === 'PRIJEM_TRUPAC_UPSERT') {
+                    const { trupacData } = item.data || {};
+                    const { error } = await supabase.from('trupci').upsert([trupacData]);
+                    if (error && daLiJeMreznaGreska(error)) {
+                        preostalo.push(item);
+                        continue;
+                    }
+                    synced++;
+                } else if (item.tip === 'PROREZ_TRUPAC') {
                     const { logPayload } = item.data || {};
                     const { error: e1 } = await supabase
                         .from('trupci')
@@ -103,7 +118,7 @@ export async function sinhronizujOfflineRed({ silentIfEmpty = true } = {}) {
                         continue;
                     }
                     synced++;
-                } else if (item.tip === 'PILANA_PAKET_INSERT') {
+                } else if (item.tip === 'PILANA_PAKET_INSERT' || item.tip === 'DORADA_PAKET_INSERT') {
                     const { payload } = item.data || {};
                     const { error } = await supabase.from('paketi').insert([payload]);
                     if (error && daLiJeMreznaGreska(error)) {
@@ -111,8 +126,16 @@ export async function sinhronizujOfflineRed({ silentIfEmpty = true } = {}) {
                         continue;
                     }
                     synced++;
-                } else {
-                    // Nepoznat tip — preskoči i očisti
+                } else if (item.tip === 'PILANA_PAKET_UPDATE' || item.tip === 'DORADA_PAKET_UPDATE') {
+                    const { rowId, updateFields } = item.data || {};
+                    if (rowId && updateFields) {
+                        const { error } = await supabase.from('paketi').update(updateFields).eq('id', rowId);
+                        if (error && daLiJeMreznaGreska(error)) {
+                            preostalo.push(item);
+                            continue;
+                        }
+                    }
+                    synced++;
                 }
             } catch (err) {
                 if (daLiJeMreznaGreska(err)) preostalo.push(item);
@@ -121,7 +144,8 @@ export async function sinhronizujOfflineRed({ silentIfEmpty = true } = {}) {
 
         sacuvajOfflineRed(preostalo);
         if (synced > 0) {
-            toast.success(`🔄 Sinhronizovano ${synced} offline zapisa iz hale u bazu!`);
+            toast.success(`🔄 Wi-Fi vraćen — sinhronizovano ${synced} offline unosa iz pogona u bazu!`);
+            window.dispatchEvent(new CustomEvent('offline_sync_completed', { detail: { synced, remaining: preostalo.length } }));
         }
     } finally {
         syncInProgress = false;

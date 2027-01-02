@@ -1401,7 +1401,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                 pretvoriM3UJedinicu(novaKolicinaFinal, stavkaJm, v, s, d).toFixed(stavkaJm === 'kom' ? 2 : 4)
             );
 
-            const res = await supabase.from('paketi').update({
+            const updateFields = {
                 vrijeme_tekst: timeNow, snimio_korisnik: user?.ime_prezime,
                 brentista: brentista, viljuskarista: viljuskarista, radnici_pilana: radniciIzPilane, oznake: odabraneOznake.length > 0 ? odabraneOznake : activeEditItem.oznake,
                 broj_veze: postojeciRn ? postojeciRn : 'SLOBODNA_ROBA',
@@ -1411,7 +1411,34 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                 planirano_m3: postojeciRn ? (parseFloat(form.naruceno) || activeEditItem.planirano_m3 || 0) : 0,
                 kolicina_ulaz: novaKolicinaUlaz,
                 kolicina_final: parseFloat(novaKolicinaFinal.toFixed(6))
-            }).eq('id', activeEditItem.id);
+            };
+
+            const spasiOfflineUpdate = () => {
+                dodajUOfflineRed({
+                    tip: 'PILANA_PAKET_UPDATE',
+                    opis: `Dopuna paketa ${selectedIzlazId} (${updateMode === 'oduzmi' ? '-' : '+'}${qtyZaPaket.toFixed(3)} m³)`,
+                    data: { rowId: activeEditItem.id, updateFields },
+                });
+                setIzlazPackageItems(prev => prev.map(it => it.id === activeEditItem.id ? { ...it, ...updateFields } : it));
+                setActiveEditItem(prev => prev ? { ...prev, ...updateFields } : prev);
+                setForm(f => ({ ...f, kolicina_ulaz: '' }));
+            };
+
+            if (daLiJeOffline()) {
+                spasiOfflineUpdate();
+                return;
+            }
+
+            let res = { error: null };
+            try {
+                res = await supabase.from('paketi').update(updateFields).eq('id', activeEditItem.id);
+            } catch (netErr) {
+                res = { error: netErr };
+            }
+            if (res.error && daLiJeMreznaGreska(res.error)) {
+                spasiOfflineUpdate();
+                return;
+            }
             error = res.error;
             if (!error) await zapisiU_Log('IZMJENA_U_PAKETU', `Paket: ${selectedIzlazId}, Proizvod: ${activeEditItem.naziv_proizvoda}, Korekcija: ${updateMode === 'oduzmi' ? '-' : '+'}${qtyZaPaket.toFixed(4)} m³ (${updateMode})`);
         } else {

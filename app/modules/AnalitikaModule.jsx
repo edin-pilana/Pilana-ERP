@@ -3,6 +3,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../utils/supabaseClient';
 import MasterHeader from '../components/MasterHeader';
 import TabAiAnalitika from '../components/TabAiAnalitika';
+import TabMixRandmanProfit, { izracunajMixRandmanProfit } from '../components/TabMixRandmanProfit';
 import DatumInput from '../components/DatumInput';
 import SmartChart, { uhvatiSmartChartSvgHtml } from '../components/SmartChart';
 import { printDokument } from '../utils/printHelpers';
@@ -812,6 +813,130 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
         };
     }, [radniNaloziBaza, paketiBaza, otpremniceBaza, ponudeBaza, racuniBaza, trupciBaza, katalogBaza, radniciBaza, reklamacijeBaza, efektivniOd, efektivniDo]);
 
+    const analitikaMixRandman = useMemo(() => izracunajMixRandmanProfit({
+        trupciBaza,
+        prorezLogBaza,
+        paketiBaza,
+        radniNaloziBaza,
+        ponudeBaza,
+        racuniBaza,
+        otpremniceBaza,
+        katalogBaza,
+        radniciBaza,
+        reklamacijeBaza,
+        efektivniOd,
+        efektivniDo,
+        izracunajTacanVolumenStavkePaketa,
+    }), [trupciBaza, prorezLogBaza, paketiBaza, radniNaloziBaza, ponudeBaza, racuniBaza, otpremniceBaza, katalogBaza, radniciBaza, reklamacijeBaza, efektivniOd, efektivniDo]);
+
+    const stampajMixKupci = () => {
+        const periodTekst = `${formatDatumBHS(efektivniOd)} - ${formatDatumBHS(efektivniDo)}`;
+        const chartHtml = uhvatiSmartChartSvgHtml('analitika_mix_kupci', 'Iskorištenost (%) i Marža (%) po Kupcu', periodTekst);
+        const redoviHtml = analitikaMixRandman.poKupcuLista.map((r, i) => `
+            <tr>
+                <td>${i + 1}.</td>
+                <td><b>${escapeHtml(r.kupac)}</b></td>
+                <td class="num">${r.utrosenoTrupacaM3.toFixed(3)} m³</td>
+                <td class="num">${r.proizvedenoM3.toFixed(3)} m³</td>
+                <td class="num"><b>${r.iskoristenostProc.toFixed(1)}%</b></td>
+                <td>${escapeHtml(r.mixDobavljaci)} | Kl: ${escapeHtml(r.mixKlase)}</td>
+                <td class="num">${r.prihodKM.toFixed(2)} KM</td>
+                <td class="num"><b>${r.netoProfitKM.toFixed(2)} KM</b></td>
+                <td class="num"><b>${r.marzaProc.toFixed(1)}%</b></td>
+            </tr>
+        `).join('');
+        const html = `
+            <div class="info-grid">
+                <div class="info-col-left"><h4>Iskorištenost i Profitabilnost po Kupcu (Mix Trupaca)</h4><h2>Period: ${escapeHtml(periodTekst)}</h2></div>
+                <div class="info-col-right"><p>Fabrički Randman: <b>${analitikaMixRandman.fabrickiYieldProc.toFixed(1)}%</b></p><p>Kupaca u analizi: <b>${analitikaMixRandman.poKupcuLista.length}</b></p></div>
+            </div>
+            ${chartHtml}
+            <table>
+                <thead><tr><th>#</th><th>Kupac</th><th class="num">Ulaz Trupaca</th><th class="num">Gotova Roba</th><th class="num">Randman</th><th>Mix Dobavljača & Klasa</th><th class="num">Prihod</th><th class="num">Neto Profit</th><th class="num">Marža</th></tr></thead>
+                <tbody>${redoviHtml}</tbody>
+            </table>
+        `;
+        printDokument('ISKORIŠTENOST I PROFIT PO KUPCU', `MIX-KUPCI-${efektivniOd}`, formatDatumBHS(danas), html, '#0d9488');
+    };
+
+    const stampajMixDobavljaci = (poKlasi = false) => {
+        const periodTekst = `${formatDatumBHS(efektivniOd)} - ${formatDatumBHS(efektivniDo)}`;
+        const lista = poKlasi ? analitikaMixRandman.poDobavljacKlasiLista : analitikaMixRandman.poDobavljacuLista;
+        const chartHtml = uhvatiSmartChartSvgHtml('analitika_mix_dobavljaci', 'Iskorištenost (%) i Marža (%) po Dobavljaču Trupaca', periodTekst);
+        const redoviHtml = lista.map((r, i) => `
+            <tr>
+                <td>${i + 1}.</td>
+                <td><b>${escapeHtml(r.dobavljac)}</b></td>
+                <td>${escapeHtml(r.klasa)}</td>
+                <td class="num">${r.ulazTrupacaM3.toFixed(3)} m³ (${r.brojTrupaca} kom)</td>
+                <td class="num">${r.nabavnaPoM3.toFixed(2)} KM</td>
+                <td class="num">${r.izlazGradjeM3.toFixed(3)} m³</td>
+                <td class="num"><b>${r.iskoristenostProc.toFixed(1)}%</b></td>
+                <td class="num"><b>${r.netoProfitKM.toFixed(2)} KM</b></td>
+                <td class="num"><b>${r.marzaProc.toFixed(1)}%</b></td>
+            </tr>
+        `).join('');
+        const html = `
+            <div class="info-grid">
+                <div class="info-col-left"><h4>Iskorištenost i Profitabilnost po Dobavljaču ${poKlasi ? 'i Klasi ' : ''}(Mix Prorez)</h4><h2>Period: ${escapeHtml(periodTekst)}</h2></div>
+                <div class="info-col-right"><p>Prorezano Ukupno: <b>${analitikaMixRandman.periodUlazTrupacaM3.toFixed(3)} m³</b></p><p>Izlaz Pilane: <b>${analitikaMixRandman.periodIzlazPilaneM3.toFixed(3)} m³ (${analitikaMixRandman.fabrickiYieldProc.toFixed(1)}%)</b></p></div>
+            </div>
+            ${chartHtml}
+            <table>
+                <thead><tr><th>#</th><th>Dobavljač / Šumarija</th><th>Klase</th><th class="num">Ulaz Trupaca</th><th class="num">Nabavna/m³</th><th class="num">Izlaz Građe</th><th class="num">Randman</th><th class="num">Neto Profit</th><th class="num">Marža</th></tr></thead>
+                <tbody>${redoviHtml}</tbody>
+            </table>
+        `;
+        printDokument('RANDMAN I PROFIT PO DOBAVLJAČU', `MIX-DOB-${efektivniOd}`, formatDatumBHS(danas), html, '#059669');
+    };
+
+    const izveziMixKupci = () => {
+        const periodTekst = `${formatDatumBHS(efektivniOd)} - ${formatDatumBHS(efektivniDo)}`;
+        exportToExcel({
+            filename: `Analitika_Mix_Kupci_${efektivniOd}_${efektivniDo}`,
+            sheetName: 'Po Kupcu (Randman & Profit)',
+            title: `Iskorištenost i Profitabilnost po Kupcu (${periodTekst})`,
+            columns: [
+                { key: 'kupac', label: 'Kupac', width: 195 },
+                { key: 'brojNaloga', label: 'Naloga', type: 'number', width: 75 },
+                { key: 'utrosenoTrupacaM3', label: 'Ulaz Trupaca (m³)', type: 'number', width: 120 },
+                { key: 'proizvedenoM3', label: 'Gotova Roba (m³)', type: 'number', width: 120 },
+                { key: 'iskoristenostProc', label: 'Iskorištenost (%)', type: 'number', width: 110 },
+                { key: 'mixDobavljaci', label: 'Mix Dobavljača', width: 210 },
+                { key: 'mixKlase', label: 'Mix Klasa Trupaca', width: 185 },
+                { key: 'prihodKM', label: 'Prihod (KM)', type: 'number', width: 115 },
+                { key: 'ukupniTrosakKM', label: 'Trošak (KM)', type: 'number', width: 115 },
+                { key: 'netoProfitKM', label: 'Neto Profit (KM)', type: 'number', width: 125 },
+                { key: 'marzaProc', label: 'Marža (%)', type: 'number', width: 90 },
+            ],
+            rows: analitikaMixRandman.poKupcuLista,
+        });
+    };
+
+    const izveziMixDobavljaci = (poKlasi = false) => {
+        const periodTekst = `${formatDatumBHS(efektivniOd)} - ${formatDatumBHS(efektivniDo)}`;
+        const lista = poKlasi ? analitikaMixRandman.poDobavljacKlasiLista : analitikaMixRandman.poDobavljacuLista;
+        exportToExcel({
+            filename: `Analitika_Mix_Dobavljaci_${efektivniOd}_${efektivniDo}`,
+            sheetName: 'Po Dobavljacu (Mix)',
+            title: `Iskorištenost i Profitabilnost po Dobavljaču Trupaca (${periodTekst})`,
+            columns: [
+                { key: 'dobavljac', label: 'Dobavljač / Šumarija', width: 195 },
+                { key: 'klasa', label: 'Klase Trupaca', width: 165 },
+                { key: 'brojTrupaca', label: 'Trupaca (kom)', type: 'number', width: 95 },
+                { key: 'ulazTrupacaM3', label: 'Ulaz Trupaca (m³)', type: 'number', width: 120 },
+                { key: 'nabavnaPoM3', label: 'Nabavna (KM/m³)', type: 'number', width: 115 },
+                { key: 'izlazGradjeM3', label: 'Izlaz Građe (m³)', type: 'number', width: 120 },
+                { key: 'iskoristenostProc', label: 'Iskorištenost (%)', type: 'number', width: 110 },
+                { key: 'prihodKM', label: 'Vrijednost Robe (KM)', type: 'number', width: 130 },
+                { key: 'netoProfitKM', label: 'Neto Profit (KM)', type: 'number', width: 125 },
+                { key: 'marzaProc', label: 'Marža (%)', type: 'number', width: 90 },
+                { key: 'udioUMixuProc', label: 'Rezano u MIX-u (%)', type: 'number', width: 115 },
+            ],
+            rows: lista,
+        });
+    };
+
     const stampajIzvjestaj = () => {
         const periodTekst = `${formatDatumBHS(efektivniOd)} - ${formatDatumBHS(efektivniDo)}`;
         let html = '';
@@ -913,6 +1038,8 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
                 </table>
             `;
             printDokument('PROFIT PO NALOGU', `JOB-${efektivniOd}`, formatDatumBHS(danas), html, '#8b5cf6');
+        } else if (tab === 'MIX_PROFIT') {
+            stampajMixKupci();
         } else {
             const chartHtml = uhvatiSmartChartSvgHtml('analitika_finansije_bilans', 'Finansijski Bilans Proizvodnje (KM)', periodTekst);
             html = `
@@ -1012,6 +1139,8 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
                     marzaProc: analitikaProfitPoNalogu.prosjecnaMarza,
                 },
             });
+        } else if (tab === 'MIX_PROFIT') {
+            izveziMixKupci();
         } else {
             exportToExcel({
                 filename: `Analitika_Finansije_${efektivniOd}_${efektivniDo}`,
@@ -1043,6 +1172,7 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
                 <button onClick={() => setTab('UKUPNO')} className={`flex-1 min-w-[115px] py-3 rounded-xl text-[10px] uppercase font-black transition-all flex items-center justify-center gap-1.5 ${tab === 'UKUPNO' ? 'bg-blue-600 text-white shadow-lg' : 'text-theme-muted hover:text-theme-text'}`}>📊 UKUPNO</button>
                 <button onClick={() => setTab('FINANSIJE')} className={`flex-1 min-w-[115px] py-3 rounded-xl text-[10px] uppercase font-black transition-all flex items-center justify-center gap-1.5 ${tab === 'FINANSIJE' ? 'bg-emerald-600 text-white shadow-lg' : 'text-theme-muted hover:text-theme-text'}`}>💰 FINANSIJE</button>
                 <button data-testid="analitika-tab-profit-nalog" onClick={() => setTab('PROFIT_NALOG')} className={`flex-1 min-w-[135px] py-3 rounded-xl text-[10px] uppercase font-black transition-all flex items-center justify-center gap-1.5 ${tab === 'PROFIT_NALOG' ? 'bg-purple-600 text-white shadow-lg' : 'text-purple-400 hover:bg-purple-950/30'}`}>💎 PROFIT PO NALOGU</button>
+                <button data-testid="analitika-tab-mix-profit" onClick={() => setTab('MIX_PROFIT')} className={`flex-1 min-w-[155px] py-3 rounded-xl text-[10px] uppercase font-black transition-all flex items-center justify-center gap-1.5 ${tab === 'MIX_PROFIT' ? 'bg-teal-600 text-white shadow-lg' : 'text-teal-400 hover:bg-teal-950/30'}`}>🎯 KUPCI & MIX DOBAVLJAČA</button>
                 <button onClick={() => setTab('AI')} className={`flex-1 min-w-[130px] py-3 rounded-xl text-[10px] uppercase font-black transition-all flex items-center justify-center gap-1.5 ${tab === 'AI' ? 'bg-indigo-600 text-white shadow-lg' : 'text-indigo-400 hover:bg-indigo-950/30'}`}>🤖 AI KONTROLOR</button>
             </div>
 
@@ -1475,6 +1605,17 @@ export default function AnalitikaModule({ user, header, setHeader, onExit }) {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {/* TAB 5B: KUPCI & MIX DOBAVLJAČA / KLASA TRUPACA (RANDMAN & PROFITABILNOST) */}
+            {tab === 'MIX_PROFIT' && (
+                <TabMixRandmanProfit
+                    analiza={analitikaMixRandman}
+                    onPrintKupci={stampajMixKupci}
+                    onPrintDobavljaci={stampajMixDobavljaci}
+                    onExcelKupci={izveziMixKupci}
+                    onExcelDobavljaci={izveziMixDobavljaci}
+                />
             )}
 
             {/* TAB 6: AI KONTROLOR */}

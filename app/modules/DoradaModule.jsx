@@ -9,6 +9,7 @@ import ScannerOverlay from '../components/ScannerOverlay';
 import DimBox from '../components/DimBox';
 import { printFaznaDeklaracijaPaketa, printDeklaracijaPaketa } from '../utils/printHelpers';
 import { formatBrojBHS } from '../utils/dateHelpers';
+import { daLiJeOffline, daLiJeMreznaGreska, dodajUOfflineRed } from '../utils/offlineQueue';
 import { useSaaS } from '../utils/useSaaS';
 import { toast } from 'sonner';
 
@@ -1589,7 +1590,13 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
 
     const zavrsiSnimanjeUBazu = async (qtyZaPaket, isNusProizvod, currentRnStavka, komada, v, s, d) => {
         const timeNow = new Date().toLocaleTimeString('de-DE');
-        const { data: aktuelniRadnici } = await supabase.from('aktivni_radnici').select('radnik_ime').eq('masina_naziv', header.masina).is('vrijeme_odjave', null);
+        let aktuelniRadnici = null;
+        if (!daLiJeOffline()) {
+            try {
+                const radRes = await supabase.from('aktivni_radnici').select('radnik_ime').eq('masina_naziv', header.masina).is('vrijeme_odjave', null);
+                aktuelniRadnici = radRes.data;
+            } catch (e) {}
+        }
         const ostaliRadnici = aktuelniRadnici ? aktuelniRadnici.map(r => r.radnik_ime).filter(ime => ime !== operater && ime !== viljuskarista) : [];
         const sviRadniciPilana = [operater, viljuskarista, ...ostaliRadnici].filter(Boolean).join(', ');
         const nazivZaSnimanje = (form.naziv || ulazneStavke[0]?.naziv_proizvoda || `Dorada ${v}x${s}x${d} cm`).trim();
@@ -1610,7 +1617,7 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                 pretvoriM3UJedinicu(novaKolicinaFinal, stavkaJm, v, s, d).toFixed(stavkaJm === 'kom' ? 2 : 4)
             );
 
-            const { error } = await supabase.from('paketi').update({ 
+            const updateFields = { 
                 vrijeme_tekst: timeNow, snimio_korisnik: user?.ime_prezime || 'Nepoznat',
                 radnici_pilana: sviRadniciPilana, brentista: operater, viljuskarista: viljuskarista,
                 oznake: odabraneOznake.length > 0 ? odabraneOznake : activeEditItem.oznake,
@@ -1620,13 +1627,32 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                 je_nusproizvod: false, masina: header.masina,
                 kolicina_ulaz: novaKolicinaUlaz,
                 kolicina_final: parseFloat(novaKolicinaFinal.toFixed(6))
-            }).eq('id', activeEditItem.id);
-            if (error) return prikaziDialog({ tip: 'greska', naslov: 'Baza Greška', poruka: error.message, onCancel: zatvoriDialog });
+            };
+
+            const spasiDoradaOfflineUpdate = () => {
+                dodajUOfflineRed({
+                    tip: 'DORADA_PAKET_UPDATE',
+                    opis: `Dorada paket ${selectedIzlazId} (${updateMode === 'oduzmi' ? '-' : '+'}${qtyZaPaket.toFixed(3)} m³)`,
+                    data: { rowId: activeEditItem.id, updateFields },
+                });
+                setIzlazPackageItems(prev => prev.map(it => it.id === activeEditItem.id ? { ...it, ...updateFields } : it));
+                setActiveEditItem(prev => prev ? { ...prev, ...updateFields } : prev);
+                setForm(f => ({ ...f, kolicina_ulaz: '' }));
+            };
+
+            if (daLiJeOffline()) { spasiDoradaOfflineUpdate(); return; }
+            let upErr = null;
+            try {
+                const { error } = await supabase.from('paketi').update(updateFields).eq('id', activeEditItem.id);
+                upErr = error;
+            } catch (netErr) { upErr = netErr; }
+            if (upErr) {
+                if (daLiJeMreznaGreska(upErr)) { spasiDoradaOfflineUpdate(); return; }
+                return prikaziDialog({ tip: 'greska', naslov: 'Baza Greška', poruka: upErr.message || String(upErr), onCancel: zatvoriDialog });
+            }
         } else {
             rnZaSinhronizaciju = paketJeZaNalog ? radniNalog : '';
-            // Ako dodajemo novi red u prethodno zatvoren paket, ponovo otvori postojeće redove da se ukupna kubikaža zbraja!
-            await supabase.from('paketi').update({ closed_at: null }).eq('paket_id', selectedIzlazId).not('closed_at', 'is', null);
-            const { error } = await supabase.from('paketi').insert([{ 
+            const payload = { 
                 paket_id: selectedIzlazId, naziv_proizvoda: nazivZaSnimanje, debljina: parseFloat(form.debljina), sirina: parseFloat(form.sirina), duzina: parseFloat(form.duzina), 
                 kolicina_ulaz: parseFloat(form.kolicina_ulaz), jm: form.jm, kolicina_final: qtyZaPaket, mjesto: header.mjesto, masina: header.masina, 
                 snimio_korisnik: user?.ime_prezime || 'Nepoznat', radnici_pilana: sviRadniciPilana, brentista: operater, viljuskarista: viljuskarista,
@@ -1635,8 +1661,31 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                 rn_id: paketJeZaNalog ? radniNalog : null,
                 stavka_id: paketJeZaNalog ? usedStavkaId : null,
                 je_nusproizvod: false 
-            }]);
-            if (error) return prikaziDialog({ tip: 'greska', naslov: 'Baza Greška', poruka: error.message, onCancel: zatvoriDialog });
+            };
+
+            const spasiDoradaOfflineInsert = () => {
+                dodajUOfflineRed({
+                    tip: 'DORADA_PAKET_INSERT',
+                    opis: `Dorada paket ${selectedIzlazId} — ${nazivZaSnimanje} (${qtyZaPaket.toFixed(3)} m³)`,
+                    data: { payload },
+                });
+                setIzlazPackageItems(prev => [{ id: `offline-${Date.now()}`, ...payload }, ...prev]);
+                setForm(f => ({ ...f, kolicina_ulaz: '' }));
+            };
+
+            if (daLiJeOffline()) { spasiDoradaOfflineInsert(); return; }
+
+            let insErr = null;
+            try {
+                // Ako dodajemo novi red u prethodno zatvoren paket, ponovo otvori postojeće redove da se ukupna kubikaža zbraja!
+                await supabase.from('paketi').update({ closed_at: null }).eq('paket_id', selectedIzlazId).not('closed_at', 'is', null);
+                const { error } = await supabase.from('paketi').insert([payload]);
+                insErr = error;
+            } catch (netErr) { insErr = netErr; }
+            if (insErr) {
+                if (daLiJeMreznaGreska(insErr)) { spasiDoradaOfflineInsert(); return; }
+                return prikaziDialog({ tip: 'greska', naslov: 'Baza Greška', poruka: insErr.message || String(insErr), onCancel: zatvoriDialog });
+            }
         }
 
         if (rnZaSinhronizaciju && currentRnStavka) {

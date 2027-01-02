@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import NotificationDetailModal from './NotificationDetailModal';
 import DesignStudioDrawer from './DesignStudioDrawer';
 import DatumInput from './DatumInput';
+import { ucitajOfflineRed, daLiJeOffline, sinhronizujOfflineRed } from '../utils/offlineQueue';
 import {
     getNazivModula,
     ocistiTekstDetalja,
@@ -29,6 +30,51 @@ export default function MasterHeader({ header, setHeader, onExit, user, hideMasi
     const [otvorenoZvonce, setOtvorenoZvonce] = useState(false);
     const [zvonceTab, setZvonceTab] = useState('AKTIVNA'); // 'AKTIVNA' | 'HISTORIJA'
     const [odabranaNotifikacija, setOdabranaNotifikacija] = useState(null);
+
+    // 📶 Offline Wi-Fi zaštita u pogonu (red čekanja + automatska sinhronizacija)
+    const [jeOfflineMreza, setJeOfflineMreza] = useState(false);
+    const [offlineRedLista, setOfflineRedLista] = useState([]);
+    const [sinhronizujemOffline, setSinhronizujemOffline] = useState(false);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const osvjeziStanje = () => {
+            setJeOfflineMreza(daLiJeOffline());
+            setOfflineRedLista(ucitajOfflineRed());
+        };
+        osvjeziStanje();
+
+        const handleOnline = async () => {
+            setJeOfflineMreza(false);
+            if (ucitajOfflineRed().length > 0) {
+                setSinhronizujemOffline(true);
+                await sinhronizujOfflineRed({ silentIfEmpty: true });
+                setSinhronizujemOffline(false);
+                osvjeziStanje();
+            }
+        };
+        const handleOffline = () => setJeOfflineMreza(true);
+
+        window.addEventListener('online', handleOnline);
+        window.addEventListener('offline', handleOffline);
+        window.addEventListener('offline_queue_updated', osvjeziStanje);
+
+        const interval = setInterval(async () => {
+            if (!daLiJeOffline() && ucitajOfflineRed().length > 0) {
+                setSinhronizujemOffline(true);
+                await sinhronizujOfflineRed({ silentIfEmpty: true });
+                setSinhronizujemOffline(false);
+                osvjeziStanje();
+            }
+        }, 15000);
+
+        return () => {
+            window.removeEventListener('online', handleOnline);
+            window.removeEventListener('offline', handleOffline);
+            window.removeEventListener('offline_queue_updated', osvjeziStanje);
+            clearInterval(interval);
+        };
+    }, []);
 
     const dropdownRef = useRef(null);
 
@@ -228,8 +274,49 @@ export default function MasterHeader({ header, setHeader, onExit, user, hideMasi
                     </div>
                 )}
 
-                {/* DESNA STRANA: God Mode, Zvonce i Korisnik */}
+                {/* DESNA STRANA: Offline Wi-Fi Zaštita, God Mode, Zvonce i Korisnik */}
                 <div className="flex flex-wrap items-center gap-3 justify-center lg:justify-end w-full lg:w-auto">
+
+                    {/* 📶 LIVE STATUS OFFLINE REDA ČEKANJA U POGONU (WI-FI ZAŠTITA) */}
+                    {(jeOfflineMreza || offlineRedLista.length > 0 || ['prijem', 'prorez', 'pilana', 'dorada'].includes(String(modulIme || '').toLowerCase())) && (
+                        <button
+                            type="button"
+                            data-testid="offline-wifi-guard-pill"
+                            onClick={async () => {
+                                if (jeOfflineMreza) {
+                                    toast.warning(`📶 Trenutno nema Wi-Fi signala. ${offlineRedLista.length} unosa čeka u sigurnom lokalnom redu i poslaće se automatski čim se signal vrati.`);
+                                    return;
+                                }
+                                setSinhronizujemOffline(true);
+                                await sinhronizujOfflineRed({ silentIfEmpty: false });
+                                setOfflineRedLista(ucitajOfflineRed());
+                                setSinhronizujemOffline(false);
+                            }}
+                            title={
+                                jeOfflineMreza
+                                    ? `Bez interneta — ${offlineRedLista.length} unosa sačuvano lokalno`
+                                    : offlineRedLista.length > 0
+                                        ? `Klikni za trenutnu sinhronizaciju (${offlineRedLista.length} unosa u redu)`
+                                        : 'Wi-Fi zaštita aktivna — u slučaju prekida signala u hali unosi se čuvaju lokalno bez gubitka rada'
+                            }
+                            className={`px-3 h-10 rounded-xl border text-[10px] font-black uppercase flex items-center gap-1.5 transition-all ${
+                                jeOfflineMreza
+                                    ? 'bg-red-950/60 border-red-500 text-red-300 animate-pulse'
+                                    : offlineRedLista.length > 0
+                                        ? 'bg-amber-950/60 border-amber-500 text-amber-300'
+                                        : 'bg-emerald-950/25 border-emerald-500/35 text-emerald-400 hover:border-emerald-400'
+                            }`}
+                        >
+                            <span>{jeOfflineMreza ? '📡' : sinhronizujemOffline ? '🔄' : '📶'}</span>
+                            <span>
+                                {jeOfflineMreza
+                                    ? `OFFLINE (${offlineRedLista.length} u redu)`
+                                    : offlineRedLista.length > 0
+                                        ? `SINHRONIZUJ (${offlineRedLista.length})`
+                                        : 'Wi-Fi Zaštita'}
+                            </span>
+                        </button>
+                    )}
 
                     {/* 🔔 ZVONCE MODULA (PRIKAZUJE SAMO OBAVJEŠTENJA ZA OVAJ MODUL I OVOG KORISNIKA) */}
                     {isLoggedIn && (

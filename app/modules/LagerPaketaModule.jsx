@@ -10,6 +10,7 @@ import { printDeklaracijaPaketa } from '../utils/printHelpers';
 import { exportToExcel } from '../utils/exportHelpers';
 import { prikazDatumaBHS, formatBrojBHS } from '../utils/dateHelpers';
 import TrupacDetailModal from '../components/TrupacDetailModal';
+import IzvjestajStarostiLageraPanel from '../components/IzvjestajStarostiLageraPanel';
 import { useSaaS } from '../utils/useSaaS';
 
 export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
@@ -1237,7 +1238,16 @@ export default function LagerPaketaModule({ onExit, user, header, setHeader }) {
                 <button onClick={() => setGlavniTab('paketi')} className={`flex-1 py-4 px-4 rounded-xl text-xs uppercase font-black transition-all whitespace-nowrap flex items-center justify-center gap-2 ${glavniTab === 'paketi' ? 'bg-theme-accent text-white shadow-lg' : 'text-theme-muted hover:bg-theme-card hover:text-white'}`}>📦 Lager Gotovih Paketa</button>
                 <button onClick={() => setGlavniTab('rucni_ulaz')} className={`flex-1 py-4 px-4 rounded-xl text-xs uppercase font-black transition-all whitespace-nowrap flex items-center justify-center gap-2 ${glavniTab === 'rucni_ulaz' ? 'bg-amber-600 text-white shadow-lg' : 'text-theme-muted hover:bg-theme-card hover:text-white'}`}>➕ Slobodni Ulaz</button>
                 <button onClick={() => setGlavniTab('trupci')} className={`flex-1 py-4 px-4 rounded-xl text-xs uppercase font-black transition-all whitespace-nowrap flex items-center justify-center gap-2 ${glavniTab === 'trupci' ? 'bg-emerald-600 text-white shadow-lg' : 'text-theme-muted hover:bg-theme-card hover:text-white'}`}>🪵 Lager Trupaca na Placu</button>
+                <button data-testid="lager-tab-starost-izvjestaj" onClick={() => setGlavniTab('izvjestaj_starosti')} className={`flex-1 py-4 px-4 rounded-xl text-xs uppercase font-black transition-all whitespace-nowrap flex items-center justify-center gap-2 ${glavniTab === 'izvjestaj_starosti' ? 'bg-rose-600 text-white shadow-lg' : 'text-rose-400 hover:bg-theme-card hover:text-white'}`}>📊 Izvještaj: Starost & Min. Zalihe</button>
             </div>
+
+            {glavniTab === 'izvjestaj_starosti' && (
+                <IzvjestajStarostiLageraPanel
+                    paketi={sviPaketiRaw}
+                    katalog={katalog}
+                    aktivniNalozi={aktivniNalozi}
+                />
+            )}
 
             {glavniTab === 'rucni_ulaz' && (
                 <div className="bg-theme-card backdrop-blur-[var(--glass-blur)] p-4 sm:p-8 rounded-[2rem] border-2 border-amber-500/50 shadow-2xl space-y-6 animate-in slide-in-from-top-4 max-w-4xl mx-auto" style={{ backgroundColor: saas.ui.boja_kartice }}>

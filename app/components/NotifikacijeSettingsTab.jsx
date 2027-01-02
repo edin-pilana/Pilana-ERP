@@ -49,6 +49,18 @@ export default function NotifikacijeSettingsTab({ currentUser, initialSubTab = '
     const [webhookUrl, setWebhookUrl] = useState('');
     const [webhookStatus, setWebhookStatus] = useState(null);
 
+    // Automatski večernji Direktorski PDF Izvještaj na E-mail
+    const [pdfEmailCfg, setPdfEmailCfg] = useState({
+        omoguceno: true,
+        primaoci: '',
+        provider: 'resend',
+        resendApiKey: '',
+        brevoApiKey: '',
+        fromEmail: 'Pilana ERP <onboarding@resend.dev>',
+        emailWebhookUrl: '',
+    });
+    const [sendingTestPdfEmail, setSendingTestPdfEmail] = useState(false);
+
     // Filteri za KOME i Katalog zaliha
     const [roleFilter, setRoleFilter] = useState('SVI');
     const [workerSearch, setWorkerSearch] = useState('');
@@ -60,7 +72,7 @@ export default function NotifikacijeSettingsTab({ currentUser, initialSubTab = '
     const loadAll = useCallback(async () => {
         setLoading(true);
         try {
-            const [radRes, katRes, pravilaMapa, polObj, remObj, pushRes, postIzvRes] = await Promise.all([
+            const [radRes, katRes, pravilaMapa, polObj, remObj, pushRes, postIzvRes, pdfMailRes] = await Promise.all([
                 supabase.from('radnici').select('*').order('ime_prezime'),
                 supabase.from('katalog_proizvoda').select('sifra, naziv, kategorija').order('sifra'),
                 ucitajPravilaNotifikacija(true),
@@ -68,6 +80,7 @@ export default function NotifikacijeSettingsTab({ currentUser, initialSubTab = '
                 ucitajRemindersConfig(),
                 supabase.from('ui_postavke').select('postavke_jsonb').eq('modul_ime', PUSH_PREF_KEY).maybeSingle(),
                 supabase.from('postavke_izvjestaja').select('*').eq('id', 1).maybeSingle(),
+                supabase.from('ui_postavke').select('postavke_jsonb').eq('modul_ime', 'dnevni_pdf_email_izvjestaj').maybeSingle(),
             ]);
 
             setRadnici(radRes.data || []);
@@ -77,6 +90,9 @@ export default function NotifikacijeSettingsTab({ currentUser, initialSubTab = '
             setRemindersCfg(remObj);
             setPushPretplate((pushRes.data?.postavke_jsonb && typeof pushRes.data.postavke_jsonb === 'object') ? pushRes.data.postavke_jsonb : {});
             setWebhookUrl(postIzvRes.data?.webhook_url || '');
+            if (pdfMailRes?.data?.postavke_jsonb) {
+                setPdfEmailCfg((prev) => ({ ...prev, ...pdfMailRes.data.postavke_jsonb }));
+            }
 
             if (typeof window !== 'undefined') {
                 setTgToken(localStorage.getItem('erp_tg_token') || '');
@@ -108,11 +124,17 @@ export default function NotifikacijeSettingsTab({ currentUser, initialSubTab = '
             }
 
             const { data: exPost } = await supabase.from('postavke_izvjestaja').select('*').eq('id', 1).maybeSingle();
-            await supabase.from('postavke_izvjestaja').upsert({
-                id: 1,
-                ...(exPost || {}),
-                webhook_url: webhookUrl.trim(),
-            });
+            await Promise.all([
+                supabase.from('postavke_izvjestaja').upsert({
+                    id: 1,
+                    ...(exPost || {}),
+                    webhook_url: webhookUrl.trim(),
+                }),
+                supabase.from('ui_postavke').upsert([{
+                    modul_ime: 'dnevni_pdf_email_izvjestaj',
+                    postavke_jsonb: pdfEmailCfg,
+                }], { onConflict: 'modul_ime' }),
+            ]);
 
             if (resPol.error || resMat.error || resRem.error) {
                 toast.error('Greška pri čuvanju dijela postavki: ' + (resPol.error?.message || resMat.error?.message || resRem.error?.message));
@@ -1195,6 +1217,130 @@ export default function NotifikacijeSettingsTab({ currentUser, initialSubTab = '
                                     ⚠️ Ovaj Webhook URL trenutno ne radi ({webhookStatus}). Preporučujemo da kliknete &quot;Očisti&quot; i spasite postavke ako ga više ne koristite.
                                 </p>
                             )}
+                        </div>
+
+                        {/* C) AUTOMATSKI VEČERNJI DIREKTORSKI PDF IZVJEŠTAJ NA E-MAIL (1 STRANA A4) */}
+                        <div data-testid="daily-pdf-email-settings-card" className="bg-theme-card p-6 rounded-box border-2 border-sky-500/40 shadow-xl space-y-3.5">
+                            <div className="flex items-center justify-between gap-2 border-b border-theme-border pb-2.5">
+                                <div>
+                                    <h4 className="text-xs sm:text-sm font-black uppercase text-sky-400">
+                                        📧 Večernji Direktorski PDF Izvještaj na E-mail (19:00h)
+                                    </h4>
+                                    <p className="text-[10px] text-theme-muted mt-0.5">
+                                        Svako veče automatski generiše kompletan presjek dana na 1 A4 PDF stranici i šalje ga na mail.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setPdfEmailCfg((p) => ({ ...p, omoguceno: !p.omoguceno }))}
+                                    className={`px-3 py-1.5 rounded-full text-[10px] font-black uppercase shrink-0 ${
+                                        pdfEmailCfg.omoguceno ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-300'
+                                    }`}
+                                >
+                                    {pdfEmailCfg.omoguceno ? 'UKLJUČENO' : 'ISKLJUČENO'}
+                                </button>
+                            </div>
+
+                            <div>
+                                <label className="text-[9px] font-black uppercase text-theme-muted block mb-1">
+                                    E-mail adrese primalaca (odvojene zarezom)
+                                </label>
+                                <input
+                                    type="text"
+                                    value={pdfEmailCfg.primaoci || ''}
+                                    onChange={(e) => setPdfEmailCfg((p) => ({ ...p, primaoci: e.target.value }))}
+                                    placeholder="npr. edin@ttmdoo.com, uprava@ttmdoo.com"
+                                    className="w-full p-2.5 rounded-xl bg-theme-panel border border-theme-border text-xs font-bold text-theme-text outline-none focus:border-sky-500"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                    <label className="text-[9px] font-black uppercase text-theme-muted block mb-1">Servis za slanje e-maila</label>
+                                    <select
+                                        value={pdfEmailCfg.provider || 'resend'}
+                                        onChange={(e) => setPdfEmailCfg((p) => ({ ...p, provider: e.target.value }))}
+                                        className="w-full p-2.5 rounded-xl bg-theme-panel border border-theme-border text-xs font-black text-theme-text outline-none"
+                                    >
+                                        <option value="resend">Resend API (Preporučeno — besplatno)</option>
+                                        <option value="brevo">Brevo (Sendinblue) API</option>
+                                        <option value="webhook">Email Webhook (Make / Gmail Relay)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="text-[9px] font-black uppercase text-theme-muted block mb-1">Pošiljalac (From adresa)</label>
+                                    <input
+                                        type="text"
+                                        value={pdfEmailCfg.fromEmail || ''}
+                                        onChange={(e) => setPdfEmailCfg((p) => ({ ...p, fromEmail: e.target.value }))}
+                                        placeholder="Pilana ERP <izvjestaji@ttmdoo.com>"
+                                        className="w-full p-2.5 rounded-xl bg-theme-panel border border-theme-border text-xs font-mono text-theme-text outline-none"
+                                    />
+                                </div>
+                            </div>
+
+                            {pdfEmailCfg.provider === 'brevo' ? (
+                                <input
+                                    type="password"
+                                    value={pdfEmailCfg.brevoApiKey || ''}
+                                    onChange={(e) => setPdfEmailCfg((p) => ({ ...p, brevoApiKey: e.target.value }))}
+                                    placeholder="Brevo API Key (xkeysib-...)"
+                                    className="w-full p-2.5 rounded-xl bg-theme-panel border border-theme-border text-xs font-mono text-theme-text outline-none"
+                                />
+                            ) : pdfEmailCfg.provider === 'webhook' ? (
+                                <input
+                                    type="text"
+                                    value={pdfEmailCfg.emailWebhookUrl || ''}
+                                    onChange={(e) => setPdfEmailCfg((p) => ({ ...p, emailWebhookUrl: e.target.value }))}
+                                    placeholder="https://hook.eu1.make.com/... ili Google Apps Script URL"
+                                    className="w-full p-2.5 rounded-xl bg-theme-panel border border-theme-border text-xs font-mono text-theme-text outline-none"
+                                />
+                            ) : (
+                                <input
+                                    type="password"
+                                    value={pdfEmailCfg.resendApiKey || ''}
+                                    onChange={(e) => setPdfEmailCfg((p) => ({ ...p, resendApiKey: e.target.value }))}
+                                    placeholder="Resend API Key (re_... sa resend.com — besplatno 3.000 mailova/mj)"
+                                    className="w-full p-2.5 rounded-xl bg-theme-panel border border-theme-border text-xs font-mono text-theme-text outline-none"
+                                />
+                            )}
+
+                            <div className="flex flex-wrap gap-2 pt-1">
+                                <a
+                                    href="/api/reports/daily-pdf-email?download=1"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex-1 py-2.5 px-3 rounded-xl bg-theme-panel hover:border-sky-400 border border-theme-border text-sky-300 text-[10px] font-black uppercase text-center transition-all"
+                                >
+                                    📄 Preuzmi Današnji PDF (1 str.)
+                                </a>
+                                <button
+                                    type="button"
+                                    disabled={sendingTestPdfEmail}
+                                    onClick={async () => {
+                                        setSendingTestPdfEmail(true);
+                                        try {
+                                            const res = await fetch('/api/reports/daily-pdf-email', {
+                                                method: 'POST',
+                                                headers: { 'Content-Type': 'application/json' },
+                                                body: JSON.stringify({ overrideCfg: pdfEmailCfg }),
+                                            }).then((r) => r.json());
+                                            if (res?.ok) {
+                                                toast.success(`📧 Direktorski PDF izvještaj poslan na: ${(res.sentTo || []).join(', ')}!`);
+                                            } else {
+                                                toast.warning(res?.error || 'Provjerite e-mail primaoca i API ključ.');
+                                            }
+                                        } catch (e) {
+                                            toast.error('Greška pri slanju PDF izvještaja.');
+                                        } finally {
+                                            setSendingTestPdfEmail(false);
+                                        }
+                                    }}
+                                    className="flex-1 py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-[10px] font-black uppercase shadow-lg transition-all"
+                                >
+                                    {sendingTestPdfEmail ? '⏳ Šaljem PDF...' : '📧 Pošalji PDF na Mail Odmah'}
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>

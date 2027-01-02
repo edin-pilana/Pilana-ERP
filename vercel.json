@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/reports/daily-pdf-email",
+      "schedule": "0 18 * * *"
+    }
+  ]
+}

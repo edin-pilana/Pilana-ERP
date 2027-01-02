@@ -7,6 +7,7 @@ import PametniDialog from '../components/PametniDialog';
 import ScannerOverlay from '../components/ScannerOverlay';
 import DatumInput from '../components/DatumInput';
 import { formatBrojBHS } from '../utils/dateHelpers';
+import { daLiJeOffline, daLiJeMreznaGreska, dodajUOfflineRed } from '../utils/offlineQueue';
 import { useSaaS } from '../utils/useSaaS';
 import { toast } from 'sonner';
 
@@ -528,21 +529,65 @@ export default function PrijemModule({ user, header, setHeader, onExit }) {
         const isUpdate = listaPrijema.some(t => t.id === trupacID);
         const stariPodaci = isUpdate ? listaPrijema.find(t => t.id === trupacID) : null;
 
-        // Zaštita da brzi klik Snimi ne pregazi već prorezan/prekrojeno ili trupac sa druge otpremnice
-        if (!isUpdate) {
-            const { data: vecPostoji } = await supabase.from('trupci').select('id, status, otpremnica_broj, zakljucen_prijem').eq('id', trupacID).maybeSingle();
-            if (vecPostoji) {
-                return prikaziDialog({
-                    tip: 'greska',
-                    naslov: 'Dupli QR Kod Trupca',
-                    poruka: `Trupac ${trupacID} već postoji u bazi (Otpremnica: ${vecPostoji.otpremnica_broj || '-'}, Status: ${vecPostoji.status || '-'}) i ne može biti prebrisan!`,
-                    onCancel: zatvoriDialog
-                });
+        // Zaštita da brzi klik Snimi ne pregazi već prorezan/prekrojeno ili trupac sa druge otpremnice (preskače mrežni upit ako smo trenutno offline)
+        if (!isUpdate && !daLiJeOffline()) {
+            try {
+                const { data: vecPostoji } = await supabase.from('trupci').select('id, status, otpremnica_broj, zakljucen_prijem').eq('id', trupacID).maybeSingle();
+                if (vecPostoji) {
+                    return prikaziDialog({
+                        tip: 'greska',
+                        naslov: 'Dupli QR Kod Trupca',
+                        poruka: `Trupac ${trupacID} već postoji u bazi (Otpremnica: ${vecPostoji.otpremnica_broj || '-'}, Status: ${vecPostoji.status || '-'}) i ne može biti prebrisan!`,
+                        onCancel: zatvoriDialog
+                    });
+                }
+            } catch (e) {
+                // Ako je pukla mreža tokom provjere, nastavljamo u offline red ispod
             }
         }
 
-        const { error } = await supabase.from('trupci').upsert([trupacData]);
-        if (error) return prikaziDialog({ tip: 'greska', naslov: 'Baza Greška', poruka: error.message, onCancel: zatvoriDialog });
+        const spasiOfflineTrupac = () => {
+            dodajUOfflineRed({
+                tip: 'PRIJEM_TRUPAC_UPSERT',
+                opis: `Trupac ${trupacID} (${zapreminaZaObracun.toFixed(2)} m³ • ${pHeader.sumarija})`,
+                data: { trupacData },
+            });
+            setListaPrijema(prev => {
+                const bez = prev.filter(t => t.id !== trupacID);
+                return [trupacData, ...bez];
+            });
+            if (typeof window !== 'undefined' && window.navigator.vibrate) window.navigator.vibrate(100);
+            setZadnjiDodaniTrupac({
+                id: trupacID,
+                plocica: form.broj_plocice || '-',
+                m3: zapreminaZaObracun.toFixed(2),
+                isUpdate,
+                vrijeme: `${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} (Offline)`
+            });
+            setScan('');
+            setForm(prev => ({ ...prev, broj_plocice: '', redni_broj: '', duzina: '', promjer: '', isKontrola: false, kontrolna_duzina: '', kontrolni_promjer: '' }));
+            setTimeout(() => refs.scan.current?.focus(), 80);
+        };
+
+        if (daLiJeOffline()) {
+            spasiOfflineTrupac();
+            return;
+        }
+
+        let upsertErr = null;
+        try {
+            const { error } = await supabase.from('trupci').upsert([trupacData]);
+            upsertErr = error;
+        } catch (netErr) {
+            upsertErr = netErr;
+        }
+        if (upsertErr) {
+            if (daLiJeMreznaGreska(upsertErr)) {
+                spasiOfflineTrupac();
+                return;
+            }
+            return prikaziDialog({ tip: 'greska', naslov: 'Baza Greška', poruka: upsertErr.message || String(upsertErr), onCancel: zatvoriDialog });
+        }
 
         if (isUpdate) { await zapisiU_Log('IZMJENA_TRUPCA_NA_PRIJEMU', `Izmijenjen trupac ${trupacID} na otpremnici ${pHeader.otpremnica_broj}.`, stariPodaci, trupacData); }
 
