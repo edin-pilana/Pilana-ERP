@@ -598,6 +598,8 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                     rnId,
                     kupac: nalog?.kupac_naziv || '',
                     normaInfo,
+                    firstRow: first,
+                    allRows: rows,
                 };
             });
 
@@ -855,7 +857,7 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
         if (dodajUTablu) dodajUZapoceteNaloge(rnKey);
         const {data} = await supabase.from('radni_nalozi').select('*').eq('id', rnKey).maybeSingle();
         if (data) {
-            const { data: proizvedeniPaketi } = await supabase.from('paketi').select('paket_id, stavka_id, naziv_proizvoda, debljina, sirina, duzina, jm, kolicina_ulaz, kolicina_final, masina, je_nusproizvod').eq('broj_veze', rnKey);
+            const { data: proizvedeniPaketi } = await supabase.from('paketi').select('paket_id, stavka_id, naziv_proizvoda, debljina, sirina, duzina, jm, kolicina_ulaz, kolicina_final, masina, je_nusproizvod, closed_at').eq('broj_veze', rnKey);
             setTipNaloga(data.tip_naloga || '');
             const ucitaneStavke = data.stavke_jsonb || data.stavke || [];
             const tehnologija = data.tehnologija_jsonb || {};
@@ -911,6 +913,14 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
 
                     let relPk = (proizvedeniPaketi || []).filter(p => !p.je_nusproizvod && (p.stavka_id ? p.stavka_id === s.id : p.naziv_proizvoda === s.naziv));
                     if (isFazni) relPk = relPk.filter(p => p.masina?.toUpperCase() === header.masina?.toUpperCase());
+                    const paketiIds = [...new Set(relPk.map(p => p.paket_id).filter(Boolean))];
+                    const otvoreniPaketiIds = [...new Set(
+                        relPk
+                            .filter(p => !p.closed_at && (!p.masina || !header?.masina || p.masina.toUpperCase() === header.masina.toUpperCase()))
+                            .map(p => p.paket_id)
+                            .filter(Boolean)
+                    )];
+                    const zatvoreniPaketiIds = paketiIds.filter(pid => !otvoreniPaketiIds.includes(pid));
                     const napravljenoIzPaketaM3 = relPk.reduce((acc, p) => acc + izracunajMjereRedaPaketa(p).m3, 0);
                     let napravljenoM3 = napravljenoIzPaketaM3;
                     if (napravljenoM3 <= 0 && napravljeno > 0) {
@@ -923,6 +933,7 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                     mapiraneStavke.push({
                         id: s.id, sifra_proizvoda: s.sifra, naziv_proizvoda: s.naziv, jm: jm,
                         jmUnos, narucenoUnos, narucenoM3, napravljenoM3,
+                        paketiIds, otvoreniPaketiIds, zatvoreniPaketiIds,
                         debljinaNum: v, sirinaNum: sir, duzinaNum: d,
                         kupac_naziv: data.kupac_naziv || '',
                         naruceno: naruceno, napravljeno: napravljeno,
@@ -995,7 +1006,7 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
         }
     };
 
-    const handleStavkaSelect = async (stavka) => {
+    const handleStavkaSelect = async (stavka, overrideItems = null) => {
         let deb = '', sir = '', duz = '';
         if (stavka.dimenzije && stavka.dimenzije !== 'Nema u katalogu' && !stavka.dimenzije.includes('-')) {
             const parts = stavka.dimenzije.split(/x|\*/i);
@@ -1005,11 +1016,13 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
             deb = kat?.visina||''; sir = kat?.sirina||''; duz = kat?.duzina||'';
         }
 
-        const paketJeVecSlobodan = izlazPackageItems.length > 0 && (
-            !izlazPackageItems[0]?.rn_id && (!izlazPackageItems[0]?.broj_veze || izlazPackageItems[0]?.broj_veze === 'SLOBODNA_ROBA')
+        const aktuelneStavkePaketa = Array.isArray(overrideItems) ? overrideItems : (izlazPackageItems || []);
+
+        const paketJeVecSlobodan = aktuelneStavkePaketa.length > 0 && (
+            !aktuelneStavkePaketa[0]?.rn_id && (!aktuelneStavkePaketa[0]?.broj_veze || aktuelneStavkePaketa[0]?.broj_veze === 'SLOBODNA_ROBA')
         );
 
-        const postojecaUPaketu = !paketJeVecSlobodan && (izlazPackageItems || []).find(it =>
+        const postojecaUPaketu = !paketJeVecSlobodan && aktuelneStavkePaketa.find(it =>
             (it.stavka_id && it.stavka_id === stavka.id) ||
             (it.naziv_proizvoda === stavka.naziv_proizvoda && String(it.debljina) === String(deb) && String(it.sirina) === String(sir) && String(it.duzina) === String(duz))
         );
@@ -1050,6 +1063,100 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
             if (deb && sir && duz) dimRefs.kolicina.current?.focus();
             else dimRefs.debljina.current?.focus();
         }, 120);
+    };
+
+    const dohvatiOtvorenePaketeStavkeDorada = (stavka) => {
+        if (!stavka) return [];
+        const rnUpper = String(radniNalog || '').toUpperCase().trim();
+        const aktivniSet = new Set((aktivniPaketiInfo || []).map(p => String(p.id || '').toUpperCase().trim()).filter(Boolean));
+
+        const izAktivnih = (aktivniPaketiInfo || []).filter(p => {
+            if (String(p.rnId || '').toUpperCase().trim() !== rnUpper) return false;
+            const redovi = Array.isArray(p.allRows) && p.allRows.length > 0 ? p.allRows : (p.firstRow ? [p.firstRow] : []);
+            return redovi.some(r => {
+                if (r.stavka_id && stavka.id) return r.stavka_id === stavka.id;
+                const dimOk = stavka.debljinaNum > 0 && stavka.sirinaNum > 0 && stavka.duzinaNum > 0
+                    ? (Math.abs((parseFloat(r.debljina) || 0) - stavka.debljinaNum) < 0.02 &&
+                       Math.abs((parseFloat(r.sirina) || 0) - stavka.sirinaNum) < 0.02 &&
+                       Math.abs((parseFloat(r.duzina) || 0) - stavka.duzinaNum) < 0.05)
+                    : true;
+                return String(r.naziv_proizvoda || '').trim().toUpperCase() === String(stavka.naziv_proizvoda || '').trim().toUpperCase() && dimOk;
+            });
+        }).map(p => p.id);
+
+        const rez = [...izAktivnih];
+        (stavka.otvoreniPaketiIds || []).forEach(pid => {
+            const norm = String(pid || '').toUpperCase().trim();
+            if (!norm) return;
+            if ((aktivniPaketiInfo.length === 0 || aktivniSet.has(norm)) && !rez.some(x => String(x).toUpperCase().trim() === norm)) {
+                rez.push(pid);
+            }
+        });
+        return rez;
+    };
+
+    const klikNaStavkuNalogaDorada = async (stavka, { forsirajNoviPaket = false, ciljniPaketId = null } = {}) => {
+        if (!stavka) return;
+        const otvoreniZaStavku = dohvatiOtvorenePaketeStavkeDorada(stavka);
+
+        if (!forsirajNoviPaket && (ciljniPaketId || otvoreniZaStavku.length > 0)) {
+            const pid = String(ciljniPaketId || otvoreniZaStavku[0]).toUpperCase().trim();
+            setActiveIzlazIds(prev => prev.includes(pid) ? prev : [...prev, pid]);
+            setSelectedIzlazId(pid);
+            setZadnjaDoradaAkcija(null);
+            setPrikaziStavkeUDoradi(false);
+            setDoradaModalOpen(true);
+
+            const { data } = await supabase.from('paketi').select('*').eq('paket_id', pid).order('created_at', { ascending: false });
+            const rows = data || [];
+            setIzlazPackageItems(rows);
+
+            if (rows.length > 0) {
+                setPaketRezim('RN');
+                setRucnoSlobodanPaket(false);
+                const ciljniRed = rows.find(r =>
+                    (r.stavka_id && r.stavka_id === stavka.id) ||
+                    (String(r.naziv_proizvoda || '').trim().toUpperCase() === String(stavka.naziv_proizvoda || '').trim().toUpperCase() &&
+                     (stavka.debljinaNum <= 0 || Math.abs((parseFloat(r.debljina) || 0) - stavka.debljinaNum) < 0.02))
+                ) || rows[0];
+                aktivirajStavkuDorade(ciljniRed, rnStavke, 'dodaj', true);
+            } else {
+                await handleStavkaSelect(stavka, []);
+            }
+            return;
+        }
+
+        if (!forsirajNoviPaket && selectedIzlazId && izlazPackageItems.length === 0) {
+            await handleStavkaSelect(stavka, []);
+            return;
+        }
+
+        const dimOpis = stavka.dimenzije && stavka.dimenzije !== 'Nema u katalogu' ? `${stavka.dimenzije} cm — ` : '';
+        prikaziDialog({
+            tip: 'pitanje',
+            naslov: 'Novi izlazni paket za stavku naloga',
+            poruka: `Upišite ili skenirajte broj NOVOG izlaznog paketa za:\n${dimOpis}${stavka.naziv_proizvoda}${radniNalog ? `\n(Radni nalog: ${radniNalog})` : ''}`,
+            requireInput: true,
+            inputPlaceholder: 'Npr. 00195...',
+            confirmText: '🚀 OTVORI PAKET',
+            cancelText: '✕ ODUSTANI',
+            onConfirm: async (uneseniBroj) => {
+                const noviPid = String(uneseniBroj || '').toUpperCase().trim();
+                if (!noviPid) return;
+                zatvoriDialog();
+                setActiveIzlazIds(prev => prev.includes(noviPid) ? prev : [...prev, noviPid]);
+                setSelectedIzlazId(noviPid);
+                setZadnjaDoradaAkcija(null);
+                setPrikaziStavkeUDoradi(false);
+                setIzlazScan('');
+
+                const { data: postRedovi } = await supabase.from('paketi').select('*').eq('paket_id', noviPid).order('created_at', { ascending: false });
+                const rows = postRedovi || [];
+                setIzlazPackageItems(rows);
+                await handleStavkaSelect(stavka, rows);
+            },
+            onCancel: zatvoriDialog,
+        });
     };
 
     const processUlaz = async (val) => {
@@ -1632,6 +1739,9 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                 setActiveIzlazIds(p => p.filter(x => x !== pid));
                 if (selectedIzlazId === pid) { setSelectedIzlazId(''); setIzlazPackageItems([]); setDoradaModalOpen(false); setZadnjaDoradaAkcija(null); }
                 ucitajSveZapoocetePakete();
+                if (radniNalogRef.current) {
+                    handleNalogSelect(radniNalogRef.current, { dodajUTablu: false });
+                }
                 zatvoriDialog();
 
                 prikaziDialog({
@@ -1981,8 +2091,8 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                             </div>
                             
                             {rnStavke.length > 0 && (
-                                <div className="mt-3 space-y-2 border-t border-blue-500/20 pt-3 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
-                                    <span className="text-[9px] text-blue-300 uppercase font-black block mb-2 tracking-widest opacity-80">Stavke na nalogu (Klikni za prenos desno):</span>
+                                <div className="mt-3 space-y-2 border-t border-blue-500/20 pt-3 max-h-[340px] overflow-y-auto pr-2 custom-scrollbar">
+                                    <span className="text-[9px] text-blue-300 uppercase font-black block mb-2 tracking-widest opacity-80">Stavke na nalogu (Klikni za otvaranje paketa / izradu):</span>
                                     {rnStavke.map(s => {
                                         const preostalo = s.naruceno - s.napravljeno;
                                         let pM3 = 0, pKom = 0;
@@ -1991,20 +2101,60 @@ export default function DoradaModule({ user, header, setHeader, onExit }) {
                                             else if (s.jm === 'kom') { pKom = preostalo; pM3 = preostalo * s.vol1kom; }
                                             else { pM3 = preostalo; }
                                         }
+                                        const otvoreniZaStavku = dohvatiOtvorenePaketeStavkeDorada(s);
+                                        const otvoreniUpper = new Set(otvoreniZaStavku.map(pid => String(pid).toUpperCase().trim()));
+                                        const zatvoreniZaStavku = (s.paketiIds || []).filter(pid => !otvoreniUpper.has(String(pid).toUpperCase().trim()));
                                         return (
-                                        <div key={s.id} onClick={() => {
-                                            if(!selectedIzlazId) return prikaziDialog({ tip: 'upozorenje', naslov: 'Nedostaje Paket', poruka: "Prvo desno skeniraj ili upiši broj IZLAZNOG PAKETA!", onCancel: zatvoriDialog });
-                                            handleStavkaSelect(s);
-                                        }} className="flex flex-col p-3 bg-slate-800/80 rounded-xl cursor-pointer hover:bg-blue-600 transition-all border border-theme-border/50 group">
-                                            <div className="flex flex-col md:flex-row justify-between items-start md:items-center">
-                                                <div>
-                                                    <div className="text-xs text-theme-text font-black">{s.dimenzije ? `${s.dimenzije} cm | ` : ''}{s.naziv_proizvoda}</div>
+                                        <div
+                                            key={s.id}
+                                            data-testid={`dorada-rn-stavka-card-${s.id}`}
+                                            onClick={() => klikNaStavkuNalogaDorada(s)}
+                                            className={`flex flex-col p-3 rounded-xl cursor-pointer transition-all border group ${
+                                                otvoreniZaStavku.length > 0
+                                                    ? 'bg-emerald-950/25 border-emerald-500/50 hover:border-emerald-400'
+                                                    : 'bg-slate-800/80 border-theme-border/50 hover:border-blue-400'
+                                            }`}
+                                        >
+                                            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-2">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="text-xs text-theme-text font-black truncate">{s.dimenzije ? `${s.dimenzije} cm | ` : ''}{s.naziv_proizvoda}</div>
                                                     <div className="text-[10px] text-slate-400 mt-1 font-bold">
                                                         {s.isFazni ? <span className="text-amber-400 bg-amber-900/30 px-2 py-0.5 rounded mr-2">FAZA: {header.masina}</span> : ''}
                                                         ŠIFRA: {s.sifra_proizvoda}
                                                     </div>
+
+                                                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                                        {otvoreniZaStavku.map(pid => (
+                                                            <button
+                                                                key={pid}
+                                                                type="button"
+                                                                data-testid={`dorada-rn-stavka-open-pkg-${pid}`}
+                                                                onClick={(e) => { e.stopPropagation(); klikNaStavkuNalogaDorada(s, { ciljniPaketId: pid }); }}
+                                                                className="px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/50 text-[9px] font-black font-mono transition-colors flex items-center gap-1"
+                                                                title={`Otvori započeti izlazni paket ${pid}`}
+                                                            >
+                                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                                                📦 OTVORI {pid}
+                                                            </button>
+                                                        ))}
+                                                        <button
+                                                            type="button"
+                                                            data-testid={`dorada-rn-stavka-new-pkg-${s.id}`}
+                                                            onClick={(e) => { e.stopPropagation(); klikNaStavkuNalogaDorada(s, { forsirajNoviPaket: true }); }}
+                                                            className="px-2 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-400/40 text-[9px] font-black uppercase transition-colors"
+                                                            title="Započni novi izlazni paket za ovu stavku radnog naloga"
+                                                        >
+                                                            + Novi paket
+                                                        </button>
+                                                    </div>
+
+                                                    {zatvoreniZaStavku.length > 0 && (
+                                                        <div className="mt-1.5 text-[9px] font-black text-slate-400 bg-black/20 px-2 py-1 rounded-lg border border-theme-border/50 break-words">
+                                                            🏁 ZAKLJUČENI: <span className="text-amber-400 font-mono">{zatvoreniZaStavku.join(', ')}</span>
+                                                        </div>
+                                                    )}
                                                 </div>
-                                                <div className="text-right mt-2 md:mt-0 bg-theme-card/50 p-2 rounded-lg border border-theme-border/50 group-hover:border-blue-400 transition-colors w-full md:w-auto">
+                                                <div className="text-right bg-theme-card/50 p-2 rounded-lg border border-theme-border/50 group-hover:border-blue-400 transition-colors w-full md:w-auto shrink-0">
                                                     <div className={`text-xs font-black ${preostalo > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>Preostalo: {preostalo > 0 ? `${pM3.toFixed(3)} m³` : 'GOTOVO ✅'}</div>
                                                 </div>
                                             </div>

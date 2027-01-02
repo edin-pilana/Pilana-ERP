@@ -639,6 +639,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                     kupac: nalog?.kupac_naziv || '',
                     normaInfo,
                     firstRow: first,
+                    allRows: rows,
                 };
             });
 
@@ -736,7 +737,7 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         const { data: nalog } = await supabase.from('radni_nalozi').select('*').eq('id', rnKey).maybeSingle();
 
         if (nalog) {
-            const { data: proizvedeniPaketi } = await supabase.from('paketi').select('paket_id, stavka_id, naziv_proizvoda, debljina, sirina, duzina, jm, kolicina_ulaz, kolicina_final, masina, je_nusproizvod').eq('broj_veze', rnKey);
+            const { data: proizvedeniPaketi } = await supabase.from('paketi').select('paket_id, stavka_id, naziv_proizvoda, debljina, sirina, duzina, jm, kolicina_ulaz, kolicina_final, masina, je_nusproizvod, closed_at').eq('broj_veze', rnKey);
 
             const ucitaneStavke = nalog.stavke_jsonb || nalog.stavke || [];
             const tehnologija = nalog.tehnologija_jsonb || {};
@@ -801,13 +802,20 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                     const napravljenoM3 = relPaketi.reduce((sum, p) => sum + izracunajMjereRedaPaketa(p).m3, 0);
                     const napravljenoKom = Math.round(relPaketi.reduce((sum, p) => sum + izracunajMjereRedaPaketa(p).kom, 0));
                     const napravljenoUnos = pretvoriM3UJedinicu(napravljenoM3, jmUnos, v, sir, d);
-                    const paketiIds = [...new Set(relPaketi.map(p => p.paket_id))];
+                    const paketiIds = [...new Set(relPaketi.map(p => p.paket_id).filter(Boolean))];
+                    const otvoreniPaketiIds = [...new Set(
+                        relPaketi
+                            .filter(p => !p.closed_at && (!p.masina || !header?.masina || p.masina.toUpperCase() === header.masina.toUpperCase()))
+                            .map(p => p.paket_id)
+                            .filter(Boolean)
+                    )];
+                    const zatvoreniPaketiIds = paketiIds.filter(pid => !otvoreniPaketiIds.includes(pid));
 
                     mapiraneStavke.push({
                         id: s.id, sifra_proizvoda: s.sifra, naziv_proizvoda: s.naziv, jm: jm,
                         jmUnos, narucenoUnos, napravljenoUnos,
                         debljinaNum: v, sirinaNum: sir, duzinaNum: d,
-                        narucenoM3, narucenoKom, napravljenoM3, napravljenoKom, paketiIds,
+                        narucenoM3, narucenoKom, napravljenoM3, napravljenoKom, paketiIds, otvoreniPaketiIds, zatvoreniPaketiIds,
                         kupac_naziv: nalog.kupac_naziv || '',
                         dimenzije: ispisDimenzije, vol1kom: vol1kom, predlozene_oznake: oznake, isFazni: isFazni, skica_url: skica
                     });
@@ -841,19 +849,21 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         }) || null;
     };
 
-    const handleStavkaSelect = async (stavka) => {
+    const handleStavkaSelect = async (stavka, overrideItems = null) => {
         let deb = '', sir = '', duz = '';
         if (stavka.dimenzije && stavka.dimenzije !== 'Nema u katalogu') {
             const parts = stavka.dimenzije.split(/x|\*/i);
             if (parts.length >= 3) { deb = parts[0].trim(); sir = parts[1].trim(); duz = parts[2].trim(); }
         }
 
-        const paketJeVecSlobodan = izlazPackageItems.length > 0 && (
-            !izlazPackageItems[0]?.rn_id && (!izlazPackageItems[0]?.broj_veze || izlazPackageItems[0]?.broj_veze === 'SLOBODNA_ROBA')
+        const aktuelneStavkePaketa = Array.isArray(overrideItems) ? overrideItems : (izlazPackageItems || []);
+
+        const paketJeVecSlobodan = aktuelneStavkePaketa.length > 0 && (
+            !aktuelneStavkePaketa[0]?.rn_id && (!aktuelneStavkePaketa[0]?.broj_veze || aktuelneStavkePaketa[0]?.broj_veze === 'SLOBODNA_ROBA')
         );
 
         // Provjeri postoji li već stavka u otvorenom paketu za ovu stavku naloga -> ako postoji, automatski aktiviraj Dodaj/Oduzmi!
-        const postojecaUPaketu = !paketJeVecSlobodan && (izlazPackageItems || []).find(it =>
+        const postojecaUPaketu = !paketJeVecSlobodan && aktuelneStavkePaketa.find(it =>
             (it.stavka_id && it.stavka_id === stavka.id) ||
             (it.naziv_proizvoda === stavka.naziv_proizvoda && String(it.debljina) === deb && String(it.sirina) === sir && String(it.duzina) === duz)
         );
@@ -886,6 +896,105 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
         setPaketModalOpen(true);
         setPrikaziStavkeUPaketu(false);
         setTimeout(() => kolicinaInputRef.current?.focus(), 140);
+    };
+
+    // Vraća listu trenutno otvorenih (nezaključenih) paketa na ovoj mašini za konkretnu stavku radnog naloga
+    const dohvatiOtvorenePaketeStavke = (stavka) => {
+        if (!stavka) return [];
+        const rnUpper = String(radniNalog || '').toUpperCase().trim();
+        const aktivniSet = new Set((aktivniPaketiInfo || []).map(p => String(p.id || '').toUpperCase().trim()).filter(Boolean));
+
+        const izAktivnih = (aktivniPaketiInfo || []).filter(p => {
+            if (String(p.rnId || '').toUpperCase().trim() !== rnUpper) return false;
+            const redovi = Array.isArray(p.allRows) && p.allRows.length > 0 ? p.allRows : (p.firstRow ? [p.firstRow] : []);
+            return redovi.some(r => {
+                if (r.stavka_id && stavka.id) return r.stavka_id === stavka.id;
+                const dimOk = stavka.debljinaNum > 0 && stavka.sirinaNum > 0 && stavka.duzinaNum > 0
+                    ? (Math.abs((parseFloat(r.debljina) || 0) - stavka.debljinaNum) < 0.02 &&
+                       Math.abs((parseFloat(r.sirina) || 0) - stavka.sirinaNum) < 0.02 &&
+                       Math.abs((parseFloat(r.duzina) || 0) - stavka.duzinaNum) < 0.05)
+                    : true;
+                return String(r.naziv_proizvoda || '').trim().toUpperCase() === String(stavka.naziv_proizvoda || '').trim().toUpperCase() && dimOk;
+            });
+        }).map(p => p.id);
+
+        const rez = [...izAktivnih];
+        (stavka.otvoreniPaketiIds || []).forEach(pid => {
+            const norm = String(pid || '').toUpperCase().trim();
+            if (!norm) return;
+            if ((aktivniPaketiInfo.length === 0 || aktivniSet.has(norm)) && !rez.some(x => String(x).toUpperCase().trim() === norm)) {
+                rez.push(pid);
+            }
+        });
+        return rez;
+    };
+
+    // Klik na karticu proizvoda u "Stavke na nalogu":
+    // 1) Ako stavka VEĆ ima otvoren (započet) paket -> direktno otvara taj paket u Fokus Prozoru (Dodaj/Oduzmi)!
+    // 2) Ako nema otvoren paket (ili je kliknuto "+ Novi paket") -> otvara direktan unos broja novog paketa i odmah učitava stavku u Fokus Prozor!
+    const klikNaStavkuNaloga = async (stavka, { forsirajNoviPaket = false, ciljniPaketId = null } = {}) => {
+        if (!stavka) return;
+        const otvoreniZaStavku = dohvatiOtvorenePaketeStavke(stavka);
+
+        if (!forsirajNoviPaket && (ciljniPaketId || otvoreniZaStavku.length > 0)) {
+            const pid = String(ciljniPaketId || otvoreniZaStavku[0]).toUpperCase().trim();
+            setIzlazDropdownOpen(false);
+            setSelectedIzlazId(pid);
+            setZadnjaSnimljenaAkcija(null);
+            setPrikaziStavkeUPaketu(false);
+            setPaketModalOpen(true);
+
+            const { data } = await supabase.from('paketi').select('*').eq('paket_id', pid).order('created_at', { ascending: false });
+            const rows = data || [];
+            setIzlazPackageItems(rows);
+
+            if (rows.length > 0) {
+                setPaketRezim('RN');
+                setRucnoSlobodanPaket(false);
+                const ciljniRed = rows.find(r =>
+                    (r.stavka_id && r.stavka_id === stavka.id) ||
+                    (String(r.naziv_proizvoda || '').trim().toUpperCase() === String(stavka.naziv_proizvoda || '').trim().toUpperCase() &&
+                     (stavka.debljinaNum <= 0 || Math.abs((parseFloat(r.debljina) || 0) - stavka.debljinaNum) < 0.02))
+                ) || rows[0];
+                aktivirajStavkuZaDodajOduzmi(ciljniRed, rnStavke, 'dodaj', true);
+            } else {
+                await handleStavkaSelect(stavka, []);
+            }
+            return;
+        }
+
+        // Ako je desno već otvoren potpuno nov/prazan paket i korisnik nije tražio forsirani drugi paket, direktno ga popuni ovom stavkom
+        if (!forsirajNoviPaket && selectedIzlazId && izlazPackageItems.length === 0) {
+            await handleStavkaSelect(stavka, []);
+            return;
+        }
+
+        const dimOpis = stavka.dimenzije && stavka.dimenzije !== 'Nema u katalogu' ? `${stavka.dimenzije} cm — ` : '';
+        prikaziDialog({
+            tip: 'pitanje',
+            naslov: 'Novi paket za stavku naloga',
+            poruka: `Upišite ili skenirajte broj NOVOG paketa za:\n${dimOpis}${stavka.naziv_proizvoda}${radniNalog ? `\n(Radni nalog: ${radniNalog})` : ''}`,
+            requireInput: true,
+            inputPlaceholder: 'Npr. 00195...',
+            confirmText: '🚀 OTVORI PAKET',
+            cancelText: '✕ ODUSTANI',
+            onConfirm: async (uneseniBroj) => {
+                const noviPid = String(uneseniBroj || '').toUpperCase().trim();
+                if (!noviPid) return;
+                zatvoriDialog();
+                setIzlazDropdownOpen(false);
+                setSelectedIzlazId(noviPid);
+                setZadnjaSnimljenaAkcija(null);
+                setPrikaziStavkeUPaketu(false);
+                setIzlazScan('');
+
+                const { data: postRedovi } = await supabase.from('paketi').select('*').eq('paket_id', noviPid).order('created_at', { ascending: false });
+                const rows = postRedovi || [];
+                setIzlazPackageItems(rows);
+                await handleStavkaSelect(stavka, rows);
+            },
+            onCancel: zatvoriDialog,
+        });
     };
 
     // Popunjava formu i otvara "+ Dodaj / - Oduzmi" mod za odabranu stavku otvorenog paketa
@@ -1444,6 +1553,9 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
                         setZadnjaSnimljenaAkcija(null);
                     }
                     await ucitajSveZapoocetePakete();
+                    if (radniNalogRef.current) {
+                        handleNalogSelect(radniNalogRef.current, { dodajUTablu: false });
+                    }
 
                     prikaziDialog({
                         tip: 'uspjeh', naslov: 'Uspješno Zaključeno!',
@@ -1625,29 +1737,60 @@ export default function PilanaModule({ user, header, setHeader, onExit }) {
 
                         {rnStavke.length > 0 && (
                             <div className="mt-4 space-y-2 border-t border-theme-border pt-4 max-h-[450px] overflow-y-auto pr-2 custom-scrollbar">
-                                <span className="text-[10px] text-theme-accent uppercase font-black mb-2 block tracking-widest">Stavke na nalogu (Klikni za izradu):</span>
+                                <span className="text-[10px] text-theme-accent uppercase font-black mb-2 block tracking-widest">Stavke na nalogu (Klikni za otvaranje paketa / izradu):</span>
                                 {rnStavke.map(s => {
                                     const preostaloM3 = s.narucenoM3 - s.napravljenoM3;
                                     const preostaloKom = s.narucenoKom - s.napravljenoKom;
                                     const imaViska = preostaloM3 < -0.001 || preostaloKom < 0;
                                     const jeGotovo = !imaViska && preostaloM3 <= 0.001 && preostaloKom <= 0;
+                                    const otvoreniZaStavku = dohvatiOtvorenePaketeStavke(s);
+                                    const otvoreniUpper = new Set(otvoreniZaStavku.map(pid => String(pid).toUpperCase().trim()));
+                                    const zatvoreniZaStavku = (s.paketiIds || []).filter(pid => !otvoreniUpper.has(String(pid).toUpperCase().trim()));
 
                                     return (
-                                        <div key={s.id} onClick={() => {
-                                            if (!selectedIzlazId) return prikaziDialog({ tip: 'upozorenje', naslov: 'Nedostaje Paket', poruka: "Prvo desno skenirajte ili upišite ime novog PAKETA u koji ćete slagati ovu robu!", onCancel: zatvoriDialog });
-                                            handleStavkaSelect(s);
-                                        }} className={`flex flex-col p-4 rounded-xl cursor-pointer transition-all border shadow-md group ${imaViska ? 'bg-red-950/20 border-red-500/50 hover:border-red-400' : jeGotovo ? 'bg-emerald-950/10 border-emerald-500/30 hover:border-emerald-400' : 'bg-theme-panel border-theme-border hover:border-theme-accent'}`}>
+                                        <div
+                                            key={s.id}
+                                            data-testid={`rn-stavka-card-${s.id}`}
+                                            onClick={() => klikNaStavkuNaloga(s)}
+                                            className={`flex flex-col p-4 rounded-xl cursor-pointer transition-all border shadow-md group ${imaViska ? 'bg-red-950/20 border-red-500/50 hover:border-red-400' : otvoreniZaStavku.length > 0 ? 'bg-emerald-950/20 border-emerald-500/50 hover:border-emerald-400' : jeGotovo ? 'bg-emerald-950/10 border-emerald-500/30 hover:border-emerald-400' : 'bg-theme-panel border-theme-border hover:border-theme-accent'}`}
+                                        >
 
                                             <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center">
                                                 <div className="flex-1 min-w-0 pr-4">
                                                     <div className={`text-xs font-black transition-colors truncate ${imaViska ? 'text-red-400' : 'text-theme-text group-hover:text-theme-accent'}`}>{s.dimenzije ? `${s.dimenzije} cm | ` : ''}{s.naziv_proizvoda}</div>
-                                                    <div className="text-[10px] text-theme-muted mt-1 font-bold">
-                                                        {s.isFazni ? <span className="text-amber-500 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30 mr-2">FAZA: {header.masina}</span> : ''}
-                                                        ŠIFRA: {s.sifra_proizvoda}
+                                                    <div className="text-[10px] text-theme-muted mt-1 font-bold flex flex-wrap items-center gap-1.5">
+                                                        {s.isFazni ? <span className="text-amber-500 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">FAZA: {header.masina}</span> : ''}
+                                                        <span>ŠIFRA: {s.sifra_proizvoda}</span>
                                                     </div>
-                                                    {s.paketiIds && s.paketiIds.length > 0 && (
-                                                        <div className="mt-2 text-[9px] font-black text-slate-400 bg-black/20 p-2 rounded-lg border border-theme-border/50 break-words">
-                                                            📦 U PAKETIMA: <span className="text-amber-400 font-mono">{s.paketiIds.join(', ')}</span>
+
+                                                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                                                        {otvoreniZaStavku.map(pid => (
+                                                            <button
+                                                                key={pid}
+                                                                type="button"
+                                                                data-testid={`rn-stavka-open-pkg-${pid}`}
+                                                                onClick={(e) => { e.stopPropagation(); klikNaStavkuNaloga(s, { ciljniPaketId: pid }); }}
+                                                                className="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/50 text-[10px] font-black font-mono transition-colors flex items-center gap-1 shadow-sm"
+                                                                title={`Klikni za direktno uređivanje započetog paketa ${pid}`}
+                                                            >
+                                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                                                📦 OTVORI {pid}
+                                                            </button>
+                                                        ))}
+                                                        <button
+                                                            type="button"
+                                                            data-testid={`rn-stavka-new-pkg-${s.id}`}
+                                                            onClick={(e) => { e.stopPropagation(); klikNaStavkuNaloga(s, { forsirajNoviPaket: true }); }}
+                                                            className="px-2.5 py-1 rounded-lg bg-theme-accent/15 hover:bg-theme-accent text-theme-accent hover:text-white border border-theme-accent/40 text-[9px] font-black uppercase transition-colors"
+                                                            title="Započni novi paket za ovu stavku radnog naloga"
+                                                        >
+                                                            + Novi paket
+                                                        </button>
+                                                    </div>
+
+                                                    {zatvoreniZaStavku.length > 0 && (
+                                                        <div className="mt-2 text-[9px] font-black text-slate-400 bg-black/20 px-2.5 py-1.5 rounded-lg border border-theme-border/50 break-words">
+                                                            🏁 ZAKLJUČENI PAKETI: <span className="text-amber-400 font-mono">{zatvoreniZaStavku.join(', ')}</span>
                                                         </div>
                                                     )}
                                                 </div>
