@@ -11,7 +11,13 @@ import SettingsModule from './SettingsModule';
 import { printDokument } from '../utils/printHelpers';
 import { izracunajKarticuKupca, mozeUredjivatiKreditniLimit, DOZVOLA_KREDITNI_LIMIT } from '../utils/kupacKreditHelpers';
 import { posaljiDokumentWhatsApp, posaljiDokumentEmail } from '../utils/shareHelpers';
-import { POTVRDE_MODUL_KEY, izgradiUrlDigitalnePotvrde, kljucPotvrdeDokumenta } from '../utils/digitalnaPotvrdaHelpers';
+import {
+    POTVRDE_MODUL_KEY,
+    DOZVOLA_POTVRDA_OTPREMNICE,
+    mozePotvrditiOtpremnicuInterno,
+    izgradiUrlDigitalnePotvrde,
+    kljucPotvrdeDokumenta,
+} from '../utils/digitalnaPotvrdaHelpers';
 import PotvrdaDokazModal from '../components/PotvrdaDokazModal';
 import { ucitajFscPostavke, generisiFscPdfHtml, izracunajFscEudrZaOtpremnicu, izracunajTezinuTereta, GUSTOCA_DRVETA_KG_M3 } from '../utils/ekoFscHelpers';
 import { escapeHtml, formatBrojBHS } from '../utils/dateHelpers';
@@ -904,9 +910,19 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
         return `${d}.${m}.${y}.`;
     };
 
-    // 🟢 DIREKTNA INTERNA POTVRDA U ERP-u ("Isporučeno i prihvaćeno") — bez čekanja na kupčev sken QR koda!
+    // 🟢 DIREKTNA INTERNA POTVRDA U ERP-u ("Isporučeno i prihvaćeno") — dostupna Superadminu i svim osobama koje Superadmin ovlasti u Podešavanjima!
+    const imaDozvoluPotvrdeOtpremnice = mozePotvrditiOtpremnicuInterno(currentUser);
+
     const potvrdiOtpremnicuInterno = async (o, e) => {
         if (e) e.stopPropagation();
+        if (!imaDozvoluPotvrdeOtpremnice) {
+            return prikaziDialog({
+                tip: 'greska',
+                naslov: '🔒 Nedostaje Ovlaštenje',
+                poruka: `Potvrdu da je otpremnica isporučena i prihvaćena mogu izvršiti samo osobe koje je Superadmin ovlastio u Podešavanjima ("${DOZVOLA_POTVRDA_OTPREMNICE}").`,
+                onCancel: zatvoriDialog,
+            });
+        }
         try {
             let konacneStavke = Array.isArray(o.stavke_jsonb) ? o.stavke_jsonb.map(s => ({ ...s })) : [];
             if (o.status !== 'ISPORUČENO') {
@@ -927,8 +943,9 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
                     tip: 'otpremnica',
                     id: o.id,
                     nacin: 'INTERNA_POTVRDA_ERP',
-                    potvrdioIme: currentUser.ime_prezime || 'Uprava ERP',
-                    napomena: 'Potvrđeno u ERP-u: Roba isporučena i prihvaćena',
+                    potvrdioIme: currentUser.ime_prezime || 'Ovlašteni korisnik',
+                    korisnikUsername: currentUser.username || '',
+                    napomena: 'Potvrđeno u ERP-u od strane ovlaštene osobe: Roba isporučena i prihvaćena',
                 }),
             }).then((r) => r.json());
 
@@ -1564,12 +1581,21 @@ export default function OtpremniceModule({ user, header, setHeader, onExit }) {
                                         {!pot ? (
                                             <button
                                                 type="button"
+                                                disabled={!imaDozvoluPotvrdeOtpremnice}
                                                 data-testid={`otpremnica-potvrdi-interno-${o.id}`}
                                                 onClick={(e) => potvrdiOtpremnicuInterno(o, e)}
-                                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[9px] font-black uppercase shadow-md transition-all"
-                                                title="Potvrdi direktno u ERP-u da je roba isporučena i prihvaćena"
+                                                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase transition-all ${
+                                                    imaDozvoluPotvrdeOtpremnice
+                                                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md'
+                                                        : 'bg-theme-card border border-theme-border text-slate-400 opacity-60 cursor-not-allowed'
+                                                }`}
+                                                title={
+                                                    imaDozvoluPotvrdeOtpremnice
+                                                        ? 'Potvrdi u ERP-u da je roba isporučena i prihvaćena'
+                                                        : `Samo osobe sa ovlaštenjem "${DOZVOLA_POTVRDA_OTPREMNICE}" u Podešavanjima mogu potvrditi prihvatanje`
+                                                }
                                             >
-                                                ✅ Potvrdi Isporučeno & Prihvaćeno
+                                                {imaDozvoluPotvrdeOtpremnice ? '✅ Potvrdi Isporučeno & Prihvaćeno' : '🔒 Potvrdi (Samo ovlašteni)'}
                                             </button>
                                         ) : (
                                             <button

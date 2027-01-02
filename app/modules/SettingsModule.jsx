@@ -9,6 +9,7 @@ import {
     getEfektivnaPravilaZaKorisnika,
 } from '../utils/notificationHelpers';
 import { DOZVOLA_KREDITNI_LIMIT } from '../utils/kupacKreditHelpers';
+import { DOZVOLA_POTVRDA_PONUDE, DOZVOLA_POTVRDA_OTPREMNICE } from '../utils/digitalnaPotvrdaHelpers';
 import BackupRecoveryTab from '../components/BackupRecoveryTab';
 import NotifikacijeSettingsTab from '../components/NotifikacijeSettingsTab';
 import { toast } from 'sonner';
@@ -1439,10 +1440,15 @@ function TabRadnici({ prikaziDialog, zatvoriDialog, currentUser }) {
     const [savingMatrix, setSavingMatrix] = useState(false);
 
     const jeSuperadmin = currentUser?.uloga === 'superadmin';
+    const SAMO_SUPERADMIN_DOZVOLE = [
+        DOZVOLA_KREDITNI_LIMIT,
+        DOZVOLA_POTVRDA_PONUDE,
+        DOZVOLA_POTVRDA_OTPREMNICE,
+    ];
 
     const sviModuliKategorisano = {
         "📦 PROIZVODNJA": ['Prijem trupaca', 'Prorez (Trupci)', 'Pilana (Izlaz)', 'Dorada (Ulaz/Izlaz)', 'Planiranje Proizvodnje', 'Planiranje (Samo Pregled)'],
-        "💼 PRODAJA I WMS": ['Ponude', 'Radni Nalozi', 'Otpremnice i Izdatnice', 'Računi', 'Reklamacije i Povrati'],
+        "💼 PRODAJA I WMS": ['Ponude', DOZVOLA_POTVRDA_PONUDE, 'Radni Nalozi', 'Otpremnice i Izdatnice', DOZVOLA_POTVRDA_OTPREMNICE, 'Računi', 'Reklamacije i Povrati'],
         "📊 NADZOR I LAGER": ['Kontrolni Toranj', 'Analitika', 'EKO / FSC / CBAM', 'Lager Paketa', 'Lager Trupaca', 'HR Dashboard', 'Prijava na Rad'],
         "💰 FINANSIJE": ['Blagajna (Keš)', DOZVOLA_KREDITNI_LIMIT],
         "⚙️ ŠIFARNICI (ADMIN)": ['Podešavanja', 'Baza Kupaca (Edit)', 'Katalog Proizvoda (Edit)']
@@ -1492,7 +1498,7 @@ function TabRadnici({ prikaziDialog, zatvoriDialog, currentUser }) {
     };
 
     const toggleDozvola = (modul) => {
-        if (modul === DOZVOLA_KREDITNI_LIMIT && !jeSuperadmin) {
+        if (SAMO_SUPERADMIN_DOZVOLE.includes(modul) && !jeSuperadmin) {
             return toast.error('🔒 Ovo ovlaštenje smije dodijeliti ili ukinuti ISKLJUČIVO Superadmin!');
         }
         setForm(prev => {
@@ -1534,12 +1540,15 @@ function TabRadnici({ prikaziDialog, zatvoriDialog, currentUser }) {
             ? form.qr_kod.trim()
             : (postojeci?.qr_kod || `RAD-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`);
 
-        // Sigurnosna zaštita: samo Superadmin smije promijeniti dozvolu za Kreditne Limite!
+        // Sigurnosna zaštita: samo Superadmin smije dodijeliti ili ukinuti posebna ovlaštenja (Kreditni Limiti, Potvrda Ponuda, Potvrda Otpremnica)!
         let finalneDozvole = Array.isArray(form.dozvole) ? [...form.dozvole] : [];
         if (!jeSuperadmin) {
-            const imaoRanije = Array.isArray(postojeci?.dozvole) && postojeci.dozvole.includes(DOZVOLA_KREDITNI_LIMIT);
-            finalneDozvole = finalneDozvole.filter(d => d !== DOZVOLA_KREDITNI_LIMIT);
-            if (imaoRanije) finalneDozvole.push(DOZVOLA_KREDITNI_LIMIT);
+            finalneDozvole = finalneDozvole.filter(d => !SAMO_SUPERADMIN_DOZVOLE.includes(d));
+            SAMO_SUPERADMIN_DOZVOLE.forEach((posebnaDozvola) => {
+                if (Array.isArray(postojeci?.dozvole) && postojeci.dozvole.includes(posebnaDozvola)) {
+                    finalneDozvole.push(posebnaDozvola);
+                }
+            });
         }
 
         const payload = {
@@ -1683,14 +1692,14 @@ function TabRadnici({ prikaziDialog, zatvoriDialog, currentUser }) {
                                         <div className="flex flex-wrap gap-2">
                                             {moduli.map(modul => {
                                                 const aktivan = form.dozvole.includes(modul);
-                                                const jeSamoSuperadmin = modul === DOZVOLA_KREDITNI_LIMIT;
+                                                const jeSamoSuperadmin = SAMO_SUPERADMIN_DOZVOLE.includes(modul);
                                                 const zakljucano = jeSamoSuperadmin && !jeSuperadmin;
                                                 return (
                                                     <button
                                                         key={modul}
                                                         type="button"
                                                         disabled={zakljucano}
-                                                        title={jeSamoSuperadmin ? '👑 Samo Superadmin može dodijeliti/ukinuti ovlaštenje za kreditne limite kupaca' : modul}
+                                                        title={jeSamoSuperadmin ? `👑 Samo Superadmin može dodijeliti ili ukinuti ovlaštenje: ${modul}` : modul}
                                                         onClick={(e) => { e.preventDefault(); toggleDozvola(modul); }}
                                                         className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all border ${
                                                             zakljucano

@@ -12,7 +12,13 @@ import SettingsModule from './SettingsModule';
 import { printDokument } from '../utils/printHelpers';
 import { izracunajKarticuKupca } from '../utils/kupacKreditHelpers';
 import { posaljiDokumentWhatsApp, posaljiDokumentEmail } from '../utils/shareHelpers';
-import { POTVRDE_MODUL_KEY, izgradiUrlDigitalnePotvrde, kljucPotvrdeDokumenta } from '../utils/digitalnaPotvrdaHelpers';
+import {
+    POTVRDE_MODUL_KEY,
+    DOZVOLA_POTVRDA_PONUDE,
+    mozePotvrditiPonuduInterno,
+    izgradiUrlDigitalnePotvrde,
+    kljucPotvrdeDokumenta,
+} from '../utils/digitalnaPotvrdaHelpers';
 import PotvrdaDokazModal from '../components/PotvrdaDokazModal';
 import { useSaaS } from '../utils/useSaaS';
 import { toast } from 'sonner';
@@ -22,6 +28,7 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
     const currentUser = user?.ime_prezime ? user : loggedUser;
     const hasKupacEdit = currentUser.uloga === 'admin' || currentUser.uloga === 'superadmin' || (currentUser.dozvole && currentUser.dozvole.includes('Baza Kupaca (Edit)'));
     const hasKatalogEdit = currentUser.uloga === 'admin' || currentUser.uloga === 'superadmin' || (currentUser.dozvole && currentUser.dozvole.includes('Katalog Proizvoda (Edit)'));
+    const imaDozvoluPotvrdePonude = mozePotvrditiPonuduInterno(currentUser);
     
     const saas = useSaaS('ponude_zaglavlje', {
         boja_kartice: '#1e293b', 
@@ -497,6 +504,15 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
         if(stavke.length === 0) return prikaziDialog({ tip: 'upozorenje', naslov: 'Nema Stavki', poruka: "Ponuda mora imati stavke!", onCancel: zatvoriDialog });
         
         if (parseFloat(form.depozit || 0) < 0) return prikaziDialog({ tip: 'greska', naslov: 'Neispravan Depozit', poruka: "Depozit ne može biti negativan!", onCancel: zatvoriDialog });
+        const postojecaPonuda = isEditingPonuda ? ponude.find(x => x.id === form.id.toUpperCase().trim()) : null;
+        if ((form.status === 'POTVRĐENA' || form.status === 'REALIZOVANA ✅') && !imaDozvoluPotvrdePonude && postojecaPonuda?.status !== form.status) {
+            return prikaziDialog({
+                tip: 'greska',
+                naslov: '🔒 Nedostaje Ovlaštenje za Potvrdu Ponude',
+                poruka: `Nemate ovlaštenje "${DOZVOLA_POTVRDA_PONUDE}".\nPonudu možete snimiti u statusu "Na odlučivanju", a potvrditi je mogu kupac digitalno ili osobe koje Superadmin ovlasti u Podešavanjima.`,
+                onCancel: zatvoriDialog
+            });
+        }
         const cisteStavke = stavke.map(s => normalizujStavkuPonude(s));
         const cistPonId = form.id.toUpperCase().trim();
 
@@ -657,6 +673,14 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
     };
 
     const promijeniStatusBrzo = async (p, noviStatus) => {
+        if (!imaDozvoluPotvrdePonude) {
+            return prikaziDialog({
+                tip: 'greska',
+                naslov: '🔒 Nedostaje Ovlaštenje',
+                poruka: `Potvrdu ili vraćanje statusa ponude mogu izvršiti samo osobe kojima je Superadmin dodijelio ovlaštenje "${DOZVOLA_POTVRDA_PONUDE}" u Podešavanjima -> Radnici & Dozvole.`,
+                onCancel: zatvoriDialog,
+            });
+        }
         await supabase.from('ponude').update({ status: noviStatus }).eq('id', p.id);
         await sinhronizujAvansPonude(p.id, noviStatus, p.depozit);
         if (noviStatus === 'POTVRĐENA') {
@@ -669,8 +693,9 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
                         tip: 'ponuda',
                         id: p.id,
                         nacin: 'INTERNA_POTVRDA_ERP',
-                        potvrdioIme: currentUser.ime_prezime || 'Uprava ERP',
-                        napomena: 'Potvrđeno interno u ERP-u',
+                        potvrdioIme: currentUser.ime_prezime || 'Ovlašteni korisnik',
+                        korisnikUsername: currentUser.username || '',
+                        napomena: 'Potvrđeno u ERP-u od strane ovlaštene osobe',
                     }),
                 }).then(() => load()).catch(() => {});
             }
@@ -869,7 +894,7 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
         if (polje.id === 'valuta') return <select value={form.valuta} onChange={e=>setForm({...form, valuta:e.target.value})} style={inputStyle} className="w-full min-w-0 h-full min-h-[45px] p-3 bg-theme-panel rounded-xl text-xs text-theme-text outline-none border border-theme-border cursor-pointer"><option value="KM">BAM (KM)</option><option value="EUR">EUR (€)</option><option value="RSD">RSD</option></select>;
         if (polje.id === 'paritet') return <input value={form.paritet} onChange={e=>setForm({...form, paritet:e.target.value})} style={inputStyle} className="w-full min-w-0 h-full min-h-[45px] p-3 bg-theme-panel rounded-xl text-xs text-theme-text outline-none border border-theme-border" placeholder="npr. FCA Srebrenik" />;
         if (polje.id === 'depozit') return <input type="number" step="0.01" value={form.depozit} onChange={e=>setForm({...form, depozit:e.target.value})} style={inputStyle} className="w-full min-w-0 h-full min-h-[45px] p-3 bg-emerald-900/20 rounded-xl text-xs text-emerald-400 font-black outline-none border border-emerald-500/30" placeholder="0.00" />;
-        if (polje.id === 'status') return <select value={form.status} onChange={e=>setForm({...form, status:e.target.value})} style={inputStyle} className="w-full min-w-0 h-full min-h-[45px] p-3 bg-pink-900/20 rounded-xl text-xs text-theme-accent font-black outline-none border border-pink-500/50 cursor-pointer"><option value="NA ODLUČIVANJU">Na odlučivanju</option><option value="POTVRĐENA">POTVRĐENA ✅</option><option value="REALIZOVANA ✅">REALIZOVANA (Zatvorena)</option></select>;
+        if (polje.id === 'status') return <select value={form.status} disabled={!imaDozvoluPotvrdePonude} title={!imaDozvoluPotvrdePonude ? `Potrebno ovlaštenje: ${DOZVOLA_POTVRDA_PONUDE}` : ''} onChange={e=>setForm({...form, status:e.target.value})} style={inputStyle} className="w-full min-w-0 h-full min-h-[45px] p-3 bg-pink-900/20 rounded-xl text-xs text-theme-accent font-black outline-none border border-pink-500/50 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"><option value="NA ODLUČIVANJU">Na odlučivanju</option><option value="POTVRĐENA">POTVRĐENA ✅</option><option value="REALIZOVANA ✅">REALIZOVANA (Zatvorena)</option></select>;
         if (polje.id === 'placanje') return (
             <div className="flex flex-col gap-2 h-full w-full min-w-0">
                 <select value={form.nacin_placanja} onChange={e => { const val = e.target.value; setForm({...form, nacin_placanja: val, ukljuciPDV: val === 'Virmanski'}); }} style={inputStyle} className="w-full min-w-0 p-3 bg-theme-panel rounded-xl text-xs text-theme-text outline-none border border-theme-border cursor-pointer">
@@ -1317,7 +1342,19 @@ export default function PonudeModule({ user, header, setHeader, onExit }) {
                                                 <div className="text-right"><p className="text-emerald-400 font-black text-lg">{p.ukupno_sa_pdv} {p.valuta}</p><p className="text-[9px] text-slate-500 uppercase">{formatirajDatum(p.datum)}</p></div>
                                             </div>
                                             <div className="flex flex-wrap gap-1.5 items-center mt-2">
-                                                <button onClick={()=>promijeniStatusBrzo(p, 'POTVRĐENA')} className="flex-1 min-w-[115px] text-[9px] text-white font-black bg-emerald-600 px-3 py-1.5 rounded-lg hover:bg-emerald-500 transition-all shadow-md uppercase tracking-wider">Potvrdi Ponudu ✅</button>
+                                                <button
+                                                    type="button"
+                                                    disabled={!imaDozvoluPotvrdePonude}
+                                                    title={imaDozvoluPotvrdePonude ? 'Potvrdi da je ponuda prihvaćena' : `Samo osobe sa ovlaštenjem "${DOZVOLA_POTVRDA_PONUDE}" u Podešavanjima mogu potvrditi ponudu`}
+                                                    onClick={()=>promijeniStatusBrzo(p, 'POTVRĐENA')}
+                                                    className={`flex-1 min-w-[115px] text-[9px] font-black px-3 py-1.5 rounded-lg transition-all uppercase tracking-wider ${
+                                                        imaDozvoluPotvrdePonude
+                                                            ? 'text-white bg-emerald-600 hover:bg-emerald-500 shadow-md'
+                                                            : 'text-slate-400 bg-theme-card border border-theme-border opacity-60 cursor-not-allowed'
+                                                    }`}
+                                                >
+                                                    {imaDozvoluPotvrdePonude ? 'Potvrdi Ponudu ✅' : '🔒 Potvrdi (Ovlašteni)'}
+                                                </button>
                                                 <button onClick={(e)=>podijeliPonuduKupcu(p, 'whatsapp', e)} title="Pošalji kupcu na WhatsApp za digitalnu potvrdu" className="text-[9px] bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase">💬 WA</button>
                                                 <button onClick={(e)=>podijeliPonuduKupcu(p, 'email', e)} title="Pošalji kupcu na Email za digitalnu potvrdu" className="text-[9px] bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase">✉️</button>
                                                 <button onClick={(e)=>otvoriDokazIliLinkPonude(p, e)} title="Otvori / kopiraj QR link za potvrdu" className="text-[9px] bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600 hover:text-white px-2.5 py-1.5 rounded-lg font-black uppercase">🔗</button>

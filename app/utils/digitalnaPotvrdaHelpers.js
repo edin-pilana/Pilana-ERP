@@ -1,4 +1,22 @@
 export const POTVRDE_MODUL_KEY = 'digitalne_potvrde_dokumenata';
+export const DOZVOLA_POTVRDA_PONUDE = 'Potvrda Ponuda (Prihvaćeno)';
+export const DOZVOLA_POTVRDA_OTPREMNICE = 'Potvrda Otpremnica (Isporučeno & Prihvaćeno)';
+
+export function mozePotvrditiPonuduInterno(user) {
+    if (!user) return false;
+    const uloga = String(user.uloga || '').toLowerCase().trim();
+    if (uloga === 'superadmin') return true;
+    const dozvole = Array.isArray(user.dozvole) ? user.dozvole : [];
+    return dozvole.includes(DOZVOLA_POTVRDA_PONUDE);
+}
+
+export function mozePotvrditiOtpremnicuInterno(user) {
+    if (!user) return false;
+    const uloga = String(user.uloga || '').toLowerCase().trim();
+    if (uloga === 'superadmin') return true;
+    const dozvole = Array.isArray(user.dozvole) ? user.dozvole : [];
+    return dozvole.includes(DOZVOLA_POTVRDA_OTPREMNICE);
+}
 
 /**
  * Deterministički sigurnosni token za link i QR kod dokumenta (isti izračun na klijentu i serveru,

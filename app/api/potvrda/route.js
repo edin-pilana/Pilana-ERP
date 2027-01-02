@@ -3,6 +3,8 @@ import crypto from 'crypto';
 import { supabase } from '../../utils/supabaseClient';
 import {
     POTVRDE_MODUL_KEY,
+    DOZVOLA_POTVRDA_PONUDE,
+    DOZVOLA_POTVRDA_OTPREMNICE,
     izracunajTokenPotvrde,
     kljucPotvrdeDokumenta,
 } from '../../utils/digitalnaPotvrdaHelpers';
@@ -135,6 +137,31 @@ export async function POST(request) {
             const ocekivaniToken = izracunajTokenPotvrde(cleanTip, id);
             if (String(body?.token || '').trim() !== ocekivaniToken) {
                 return NextResponse.json({ ok: false, error: 'Sigurnosni token nije ispravan.' }, { status: 403 });
+            }
+        } else {
+            // Provjera ovlaštenja u bazi radnika za internu ERP potvrdu (Superadmin ili radnik kojeg je Superadmin ovlastio u Podešavanjima!)
+            const potrebnaDozvola = cleanTip === 'ponuda' ? DOZVOLA_POTVRDA_PONUDE : DOZVOLA_POTVRDA_OTPREMNICE;
+            const korUsername = String(body?.korisnikUsername || '').trim().toLowerCase();
+            const korIme = String(body?.potvrdioIme || '').trim();
+            let dbRadnik = null;
+            if (korUsername) {
+                const { data: rByUser } = await supabase.from('radnici').select('ime_prezime, username, uloga, dozvole').eq('username', korUsername).maybeSingle();
+                dbRadnik = rByUser;
+            }
+            if (!dbRadnik && korIme) {
+                const { data: rByName } = await supabase.from('radnici').select('ime_prezime, username, uloga, dozvole').eq('ime_prezime', korIme).maybeSingle();
+                dbRadnik = rByName;
+            }
+            if (!dbRadnik) {
+                return NextResponse.json({ ok: false, error: 'Korisnik nije prepoznat u bazi radnika.' }, { status: 403 });
+            }
+            const jeSuper = String(dbRadnik.uloga || '').toLowerCase().trim() === 'superadmin';
+            const imaDozvolu = Array.isArray(dbRadnik.dozvole) && dbRadnik.dozvole.includes(potrebnaDozvola);
+            if (!jeSuper && !imaDozvolu) {
+                return NextResponse.json(
+                    { ok: false, error: `Nemate ovlaštenje "${potrebnaDozvola}". Ovlaštenje dodjeljuje Superadmin u Podešavanjima -> Radnici & Dozvole.` },
+                    { status: 403 }
+                );
             }
         }
 
